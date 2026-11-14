@@ -72,7 +72,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     if (body.endpointUrl !== undefined || body.providerType !== undefined) {
       assertBackupEndpointAllowed(
         { providerType, endpointUrl },
-        { allowHttpLoopback: config.deploymentEnv !== "production" },
+        { allowHttpLoopback: config.deploymentEnv !== "production", allowHttp: true },
       );
     }
 

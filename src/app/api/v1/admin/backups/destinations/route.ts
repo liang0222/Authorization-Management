@@ -75,7 +75,8 @@ export async function POST(req: NextRequest) {
     // SSRF：端点地址在入库前就校验，避免「配置能存、备份时才替调用方访问内网」。
     assertBackupEndpointAllowed(
       { providerType: body.providerType, endpointUrl: body.endpointUrl },
-      { allowHttpLoopback: config.deploymentEnv !== "production" },
+      // 只拆分协议判断，私网仍然拒绝；下方双重确认通过后才允许落库。
+      { allowHttpLoopback: config.deploymentEnv !== "production", allowHttp: true },
     );
 
     // 明文 http 的双重确认（阶段 4）：生产环境保存非回环 http 目标时，

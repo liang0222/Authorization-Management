@@ -67,23 +67,29 @@ jobs:
         env:
           POSTGRES_USER: licensing
           POSTGRES_PASSWORD: licensing_ci_pw
-          POSTGRES_DB: licensing
+          POSTGRES_DB: licensing_stage5_ci
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U licensing -d licensing"
+          --health-cmd "pg_isready -U licensing -d licensing_stage5_ci"
           --health-interval 10s --health-timeout 5s --health-retries 10
     env:
-      LICENSE_DB_URL: postgresql://licensing:licensing_ci_pw@127.0.0.1:5432/licensing?schema=public
+      # security.test.ts 仅允许 licensing_stage5 专用库；与凭证、文件目录一起隔离。
+      LICENSE_DB_URL: postgresql://licensing:licensing_ci_pw@127.0.0.1:5432/licensing_stage5_ci?schema=public
       SESSION_SECRET: ci-session-secret-0123456789abcdef0123456789
       LICENSE_HMAC_PEPPER: ci-hmac-pepper-0123456789abcdef0123456789
       BACKUP_ENCRYPTION_KEY: ci-backup-key-0123456789abcdef0123456789ab
+      SIGNING_KEY_DIR: ${{ runner.temp }}/licensing-ci/keys
+      BACKUP_LOCAL_DIR: ${{ runner.temp }}/licensing-ci/backups
       APP_BASE_URL: http://127.0.0.1:3000
       ASSERTION_AUDIENCE: license-api
-      DEPLOYMENT_ENV: development
+      # next start 使用 NODE_ENV=production；业务身份仍是隔离的 sandbox。
+      DEPLOYMENT_ENV: sandbox
+      SEED_CREDENTIAL_ENVIRONMENT: sandbox
       DEV_MAIL_SINK: "false"
       DISABLE_WEBHOOK_WORKER: "true"
       DISABLE_BACKUP_SCHEDULER: "true"
       TEST_BASE_URL: http://127.0.0.1:3000
+      TEST_PUBLIC_CLIENT_ID: pc_sandbox_desktop_4a91c7e3b2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -93,6 +99,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx prisma generate
       - name: 建表并灌种子
+        # 仅此步骤使用 test；保留生产 seed 硬闸，不设置 ALLOW_DEMO_SEED。
+        env:
+          NODE_ENV: test
         run: |
           npx prisma migrate deploy
           npm run db:seed
@@ -109,4 +118,4 @@ jobs:
           done
           curl -fsS http://127.0.0.1:3000/api/v1/status >/dev/null
       - name: 集成测试
-        run: npx vitest run tests/integration
+        run: npx vitest run -c vitest.integration.config.ts

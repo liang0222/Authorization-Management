@@ -1,0 +1,1537 @@
+安全审查五项修复：选定验证命令的输出（移除 ANSI 颜色、统一换行并去除行尾空白；原日志留在隔离证据目录）
+报告日期：2026-11-15 Asia/Shanghai；控制台时间按原输出保留。
+隔离副本 /tmp/stage5-iso；专用 PostgreSQL 127.0.0.1:5545；应用3015/3016。
+
+===== 单元测试：npm run test =====
+
+> licensing-saas@0.1.0 test
+> vitest run
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.5 /tmp/stage5-iso
+
+ ✓ tests/unit/openapi.test.ts (7 tests) 27ms
+ ✓ tests/unit/backup-transport.test.ts (40 tests) 214ms
+ ✓ tests/unit/backup.test.ts (26 tests) 47ms
+ ✓ tests/unit/backup-transport-policy.test.ts (39 tests) 50ms
+ ✓ tests/unit/backup-retention.test.ts (26 tests) 22ms
+ ✓ tests/unit/backup-sftp-transport.test.ts (6 tests) 27ms
+ ✓ tests/unit/period.test.ts (14 tests) 45ms
+ ✓ tests/unit/openapi-lint.test.ts (1 test) 127ms
+ ✓ tests/unit/cron.test.ts (17 tests) 260ms
+ ✓ tests/unit/developers-base-urls.test.ts (12 tests) 21ms
+ ✓ tests/unit/outbound-url.test.ts (15 tests) 22ms
+ ✓ tests/unit/license-key.test.ts (10 tests) 18ms
+ ✓ tests/unit/backup-insecure-http.test.ts (25 tests) 15ms
+ ✓ tests/unit/signing-key.test.ts (8 tests) 17ms
+ ✓ tests/unit/boot-gate.test.ts (7 tests) 10ms
+ ✓ tests/unit/cursor.test.ts (16 tests) 18ms
+ ✓ tests/unit/prod-env-check.test.ts (10 tests) 15ms
+ ✓ tests/unit/llms.test.ts (9 tests) 19ms
+ ✓ tests/unit/effective-status.test.ts (15 tests) 18ms
+ ✓ tests/unit/secretbox.test.ts (6 tests) 11ms
+ ✓ tests/unit/security-alerts.test.ts (10 tests) 13ms
+ ✓ tests/unit/demo-accounts.test.ts (8 tests) 11ms
+ ✓ tests/unit/backup-paths.test.ts (6 tests) 8ms
+ ✓ tests/unit/activation-token.test.ts (5 tests) 7ms
+ ✓ tests/unit/deployment-environment.test.ts (8 tests) 10ms
+ ✓ tests/unit/seed-guard.test.ts (8 tests) 7ms
+
+ Test Files  26 passed (26)
+      Tests  354 passed (354)
+   Start at  19:02:01
+   Duration  3.02s (import 55%, tests 25%, transform 16%, worker 4%)
+
+    Isolate  26 workers spawned · ~161ms startup each (spawn + environment, per file)
+             at least ~1.23s faster with isolate: false — reuses workers across files instead of one per file
+
+
+[validation-exit: 0]
+
+===== 最终类型检查：npm run typecheck =====
+
+> licensing-saas@0.1.0 typecheck
+> tsc --noEmit
+
+
+[validation-exit: 0]
+
+===== 全量 ESLint：npm run lint =====
+
+> licensing-saas@0.1.0 lint
+> eslint
+
+
+/tmp/stage5-iso/src/app/app/developer/api/page.tsx
+  134:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/app/app/developer/api/page.tsx:134:5
+  132 |
+  133 |   useEffect(() => {
+> 134 |     setOrigin(window.location.origin);
+      |     ^^^^^^^^^ Avoid calling setState() directly within an effect
+  135 |   }, []);
+  136 |
+  137 |   const clientId = selected?.clientId ?? "pc_xxxxxxxxxxxxxxxxxxxxxxxx";  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx
+  148:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx:148:5
+  146 |
+  147 |   const columns: DataColumn<CredentialRow>[] = useMemo(
+> 148 |     () => [
+      |     ^^^^^^^
+> 149 |       {
+      | ^^^^^^^
+> 150 |         key: "name",
+      …
+      | ^^^^^^^
+> 314 |       },
+      | ^^^^^^^
+> 315 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  316 |     [canWrite, session?.organization.timezone],
+  317 |   );
+  318 |  react-hooks/preserve-manual-memoization
+  148:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setEditing`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx:148:5
+  146 |
+  147 |   const columns: DataColumn<CredentialRow>[] = useMemo(
+> 148 |     () => [
+      |     ^^^^^^^
+> 149 |       {
+      | ^^^^^^^
+> 150 |         key: "name",
+      …
+      | ^^^^^^^
+> 314 |       },
+      | ^^^^^^^
+> 315 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  316 |     [canWrite, session?.organization.timezone],
+  317 |   );
+  318 |               react-hooks/preserve-manual-memoization
+  148:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setRotating`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx:148:5
+  146 |
+  147 |   const columns: DataColumn<CredentialRow>[] = useMemo(
+> 148 |     () => [
+      |     ^^^^^^^
+> 149 |       {
+      | ^^^^^^^
+> 150 |         key: "name",
+      …
+      | ^^^^^^^
+> 314 |       },
+      | ^^^^^^^
+> 315 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  316 |     [canWrite, session?.organization.timezone],
+  317 |   );
+  318 |              react-hooks/preserve-manual-memoization
+  148:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setToggling`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx:148:5
+  146 |
+  147 |   const columns: DataColumn<CredentialRow>[] = useMemo(
+> 148 |     () => [
+      |     ^^^^^^^
+> 149 |       {
+      | ^^^^^^^
+> 150 |         key: "name",
+      …
+      | ^^^^^^^
+> 314 |       },
+      | ^^^^^^^
+> 315 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  316 |     [canWrite, session?.organization.timezone],
+  317 |   );
+  318 |              react-hooks/preserve-manual-memoization
+  148:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setArchiving`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/credentials/page.tsx:148:5
+  146 |
+  147 |   const columns: DataColumn<CredentialRow>[] = useMemo(
+> 148 |     () => [
+      |     ^^^^^^^
+> 149 |       {
+      | ^^^^^^^
+> 150 |         key: "name",
+      …
+      | ^^^^^^^
+> 314 |       },
+      | ^^^^^^^
+> 315 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  316 |     [canWrite, session?.organization.timezone],
+  317 |   );
+  318 |             react-hooks/preserve-manual-memoization
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/[id]/page.tsx
+  151:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/[id]/page.tsx:151:5
+  149 |
+  150 |   const columns: DataColumn<DeliveryRow>[] = useMemo(
+> 151 |     () => [
+      |     ^^^^^^^
+> 152 |       {
+      | ^^^^^^^
+> 153 |         key: "createdAt",
+      …
+      | ^^^^^^^
+> 245 |       },
+      | ^^^^^^^
+> 246 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  247 |     [canWrite, session?.organization.timezone],
+  248 |   );
+  249 |  react-hooks/preserve-manual-memoization
+  151:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/[id]/page.tsx:151:5
+  149 |
+  150 |   const columns: DataColumn<DeliveryRow>[] = useMemo(
+> 151 |     () => [
+      |     ^^^^^^^
+> 152 |       {
+      | ^^^^^^^
+> 153 |         key: "createdAt",
+      …
+      | ^^^^^^^
+> 245 |       },
+      | ^^^^^^^
+> 246 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  247 |     [canWrite, session?.organization.timezone],
+  248 |   );
+  249 |  react-hooks/preserve-manual-memoization
+  151:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setReplaying`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/[id]/page.tsx:151:5
+  149 |
+  150 |   const columns: DataColumn<DeliveryRow>[] = useMemo(
+> 151 |     () => [
+      |     ^^^^^^^
+> 152 |       {
+      | ^^^^^^^
+> 153 |         key: "createdAt",
+      …
+      | ^^^^^^^
+> 245 |       },
+      | ^^^^^^^
+> 246 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  247 |     [canWrite, session?.organization.timezone],
+  248 |   );
+  249 |             react-hooks/preserve-manual-memoization
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/page.tsx
+  138:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/page.tsx:138:5
+  136 |
+  137 |   const columns: DataColumn<WebhookRow>[] = useMemo(
+> 138 |     () => [
+      |     ^^^^^^^
+> 139 |       {
+      | ^^^^^^^
+> 140 |         key: "url",
+      …
+      | ^^^^^^^
+> 287 |       },
+      | ^^^^^^^
+> 288 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  289 |     [canWrite, session?.organization.timezone],
+  290 |   );
+  291 |  react-hooks/preserve-manual-memoization
+  138:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setEditing`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/page.tsx:138:5
+  136 |
+  137 |   const columns: DataColumn<WebhookRow>[] = useMemo(
+> 138 |     () => [
+      |     ^^^^^^^
+> 139 |       {
+      | ^^^^^^^
+> 140 |         key: "url",
+      …
+      | ^^^^^^^
+> 287 |       },
+      | ^^^^^^^
+> 288 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  289 |     [canWrite, session?.organization.timezone],
+  290 |   );
+  291 |               react-hooks/preserve-manual-memoization
+  138:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setToggling`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/page.tsx:138:5
+  136 |
+  137 |   const columns: DataColumn<WebhookRow>[] = useMemo(
+> 138 |     () => [
+      |     ^^^^^^^
+> 139 |       {
+      | ^^^^^^^
+> 140 |         key: "url",
+      …
+      | ^^^^^^^
+> 287 |       },
+      | ^^^^^^^
+> 288 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  289 |     [canWrite, session?.organization.timezone],
+  290 |   );
+  291 |              react-hooks/preserve-manual-memoization
+  138:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setArchiving`, but the source dependencies were [canWrite, session?.organization.timezone]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/developer/webhooks/page.tsx:138:5
+  136 |
+  137 |   const columns: DataColumn<WebhookRow>[] = useMemo(
+> 138 |     () => [
+      |     ^^^^^^^
+> 139 |       {
+      | ^^^^^^^
+> 140 |         key: "url",
+      …
+      | ^^^^^^^
+> 287 |       },
+      | ^^^^^^^
+> 288 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  289 |     [canWrite, session?.organization.timezone],
+  290 |   );
+  291 |             react-hooks/preserve-manual-memoization
+
+/tmp/stage5-iso/src/app/app/features/page.tsx
+  128:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setEditing`, but the source dependencies were [canWrite]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/features/page.tsx:128:5
+  126 |
+  127 |   const columns: DataColumn<FeatureListRow>[] = useMemo(
+> 128 |     () => [
+      |     ^^^^^^^
+> 129 |       {
+      | ^^^^^^^
+> 130 |         key: "name",
+      …
+      | ^^^^^^^
+> 237 |       },
+      | ^^^^^^^
+> 238 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  239 |     [canWrite],
+  240 |   );
+  241 |    react-hooks/preserve-manual-memoization
+  128:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setArchiving`, but the source dependencies were [canWrite]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/features/page.tsx:128:5
+  126 |
+  127 |   const columns: DataColumn<FeatureListRow>[] = useMemo(
+> 128 |     () => [
+      |     ^^^^^^^
+> 129 |       {
+      | ^^^^^^^
+> 130 |         key: "name",
+      …
+      | ^^^^^^^
+> 237 |       },
+      | ^^^^^^^
+> 238 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  239 |     [canWrite],
+  240 |   );
+  241 |  react-hooks/preserve-manual-memoization
+
+/tmp/stage5-iso/src/app/app/products/[id]/page.tsx
+  159:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/app/app/products/[id]/page.tsx:159:5
+  157 |   useEffect(() => {
+  158 |     if (open) return;
+> 159 |     setCode("");
+      |     ^^^^^^^ Avoid calling setState() directly within an effect
+  160 |     setName("");
+  161 |     setDescription("");
+  162 |     setValueType("boolean");  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/app/app/settings/backups/page.tsx
+  356:9  warning  The 'testDestination' function makes the dependencies of useMemo Hook (at line 568) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'testDestination' in its own useCallback() Hook      react-hooks/exhaustive-deps
+  372:9  warning  The 'toggleDestination' function makes the dependencies of useMemo Hook (at line 568) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'toggleDestination' in its own useCallback() Hook  react-hooks/exhaustive-deps
+  390:9  warning  The 'togglePolicy' function makes the dependencies of useMemo Hook (at line 660) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'togglePolicy' in its own useCallback() Hook            react-hooks/exhaustive-deps
+  397:9  warning  The 'verifyJob' function makes the dependencies of useMemo Hook (at line 794) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'verifyJob' in its own useCallback() Hook                  react-hooks/exhaustive-deps
+  410:9  warning  The 'restoreTest' function makes the dependencies of useMemo Hook (at line 794) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'restoreTest' in its own useCallback() Hook              react-hooks/exhaustive-deps
+  423:9  warning  The 'retryJob' function makes the dependencies of useMemo Hook (at line 794) change on every render. Move it inside the useMemo callback. Alternatively, wrap the definition of 'retryJob' in its own useCallback() Hook                    react-hooks/exhaustive-deps
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.user`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |          react-hooks/preserve-manual-memoization
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |  react-hooks/preserve-manual-memoization
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.organization`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |  react-hooks/preserve-manual-memoization
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setEditing`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |               react-hooks/preserve-manual-memoization
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `setRemoving`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred different dependency than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |              react-hooks/preserve-manual-memoization
+  114:5  warning  Compilation Skipped: Existing memoization could not be preserved
+
+React Compiler has skipped optimizing this component because the existing manual memoization could not be preserved. The inferred dependencies did not match the manually specified dependencies, which could cause the value to change more or less frequently than expected. The inferred dependency was `session?.user`, but the source dependencies were [canWrite, session?.organization.timezone, session?.user.id]. Inferred less specific property than source.
+
+/tmp/stage5-iso/src/app/app/settings/members/page.tsx:114:5
+  112 |
+  113 |   const columns: DataColumn<MemberRow>[] = useMemo(
+> 114 |     () => [
+      |     ^^^^^^^
+> 115 |       {
+      | ^^^^^^^
+> 116 |         key: "displayName",
+      …
+      | ^^^^^^^
+> 223 |       },
+      | ^^^^^^^
+> 224 |     ],
+      | ^^^^^^ Could not preserve existing manual memoization
+  225 |     [canWrite, session?.organization.timezone, session?.user.id],
+  226 |   );
+  227 |          react-hooks/preserve-manual-memoization
+
+/tmp/stage5-iso/src/app/app/settings/organization/page.tsx
+  78:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/app/app/settings/organization/page.tsx:78:5
+  76 |   useEffect(() => {
+  77 |     if (!data) return;
+> 78 |     setName(data.name);
+     |     ^^^^^^^ Avoid calling setState() directly within an effect
+  79 |     setTimezone(data.timezone);
+  80 |   }, [data]);
+  81 |  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/app/app/settings/profile/page.tsx
+  86:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/app/app/settings/profile/page.tsx:86:5
+  84 |   useEffect(() => {
+  85 |     if (!data) return;
+> 86 |     setDisplayName(data.displayName);
+     |     ^^^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  87 |   }, [data]);
+  88 |
+  89 |   const saveProfile = async (event: React.FormEvent) => {  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/app/app/settings/system/page.tsx
+  113:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/app/app/settings/system/page.tsx:113:5
+  111 |     const next: Draft = {};
+  112 |     for (const field of data.fields) next[field.key] = effectiveValueOf(field, data.effectiveSettings);
+> 113 |     setDraft(next);
+      |     ^^^^^^^^ Avoid calling setState() directly within an effect
+  114 |     setFieldErrors({});
+  115 |     setFormError(null);
+  116 |   }, [data]);  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/app/sidebar.tsx
+  193:25  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/app/sidebar.tsx:193:25
+  191 |   useEffect(() => {
+  192 |     const stored = window.localStorage.getItem(STORAGE_KEY);
+> 193 |     if (stored === "1") setCollapsed(true);
+      |                         ^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  194 |   }, []);
+  195 |   const update = (next: boolean) => {
+  196 |     setCollapsed(next);  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/catalog/customer-dialogs.tsx
+   61:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/customer-dialogs.tsx:61:5
+  59 |   useEffect(() => {
+  60 |     if (open) return;
+> 61 |     setForm(EMPTY);
+     |     ^^^^^^^ Avoid calling setState() directly within an effect
+  62 |     setError(null);
+  63 |     setFieldErrors({});
+  64 |   }, [open]);                                                          react-hooks/set-state-in-effect
+  179:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/customer-dialogs.tsx:179:5
+  177 |   useEffect(() => {
+  178 |     if (!open) return;
+> 179 |     setForm({
+      |     ^^^^^^^ Avoid calling setState() directly within an effect
+  180 |       name: customer.name,
+  181 |       customerCode: customer.customerCode ?? "",
+  182 |       email: customer.email ?? "",  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/catalog/feature-dialogs.tsx
+  92:7  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/feature-dialogs.tsx:92:7
+  90 |     if (!open) return;
+  91 |     if (initial) {
+> 92 |       setProductId(initial.productId);
+     |       ^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  93 |       setCode(initial.code);
+  94 |       setName(initial.name);
+  95 |       setDescription(initial.description ?? "");  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/catalog/plan-dialogs.tsx
+  140:7  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/plan-dialogs.tsx:140:7
+  138 |     if (!open) return;
+  139 |     if (initial) {
+> 140 |       setForm({
+      |       ^^^^^^^ Avoid calling setState() directly within an effect
+  141 |         productId: initial.productId,
+  142 |         code: initial.code,
+  143 |         name: initial.name,  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/catalog/product-dialogs.tsx
+  100:7  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/product-dialogs.tsx:100:7
+   98 |   useEffect(() => {
+   99 |     if (!open) {
+> 100 |       setForm(EMPTY_FORM);
+      |       ^^^^^^^ Avoid calling setState() directly within an effect
+  101 |       setError(null);
+  102 |       setFieldErrors({});
+  103 |       setSubmitting(false);               react-hooks/set-state-in-effect
+  329:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/catalog/product-dialogs.tsx:329:5
+  327 |   useEffect(() => {
+  328 |     if (!open) return;
+> 329 |     setForm({
+      |     ^^^^^^^ Avoid calling setState() directly within an effect
+  330 |       code: product.code,
+  331 |       name: product.name,
+  332 |       description: product.description ?? "",  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/developer/credential-dialogs.tsx
+  105:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developer/credential-dialogs.tsx:105:5
+  103 |   useEffect(() => {
+  104 |     if (!open) return;
+> 105 |     setProductId(lookups?.products[0]?.id ?? "");
+      |     ^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  106 |     setName("");
+  107 |     setType("public_client");
+  108 |     setScopes(DEFAULT_SCOPES);             react-hooks/set-state-in-effect
+  361:7  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developer/credential-dialogs.tsx:361:7
+  359 |   useEffect(() => {
+  360 |     if (!credential) {
+> 361 |       setResult(null);
+      |       ^^^^^^^^^ Avoid calling setState() directly within an effect
+  362 |       setError(null);
+  363 |     }
+  364 |   }, [credential]);                                                                       react-hooks/set-state-in-effect
+  473:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developer/credential-dialogs.tsx:473:5
+  471 |   useEffect(() => {
+  472 |     if (!credential) return;
+> 473 |     setName(credential.name);
+      |     ^^^^^^^ Avoid calling setState() directly within an effect
+  474 |     setScopes(credential.scopes);
+  475 |     setOrigins(credential.allowedOrigins.join("\n"));
+  476 |     setError(null);  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/developer/webhook-dialogs.tsx
+  114:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developer/webhook-dialogs.tsx:114:5
+  112 |   useEffect(() => {
+  113 |     if (!open) return;
+> 114 |     setProductId(lookups?.products[0]?.id ?? "");
+      |     ^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  115 |     setUrl("");
+  116 |     setEvents(DEFAULT_EVENTS);
+  117 |     setError(null);  react-hooks/set-state-in-effect
+  241:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developer/webhook-dialogs.tsx:241:5
+  239 |   useEffect(() => {
+  240 |     if (!webhook) return;
+> 241 |     setUrl(webhook.url);
+      |     ^^^^^^ Avoid calling setState() directly within an effect
+  242 |     setEvents(webhook.eventTypes);
+  243 |     setError(null);
+  244 |     setFieldErrors({});                  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/developers/status-panel.tsx
+  43:10  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/developers/status-panel.tsx:43:10
+  41 |   useEffect(() => {
+  42 |     const controller = new AbortController();
+> 43 |     void load(controller.signal);
+     |          ^^^^ Avoid calling setState() directly within an effect
+  44 |     const timer = setInterval(() => void load(controller.signal), 30_000);
+  45 |     return () => {
+  46 |       controller.abort();  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/licensing/license-feature-dialog.tsx
+  131:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/licensing/license-feature-dialog.tsx:131:5
+  129 |       };
+  130 |     }
+> 131 |     setDrafts(next);
+      |     ^^^^^^^^^ Avoid calling setState() directly within an effect
+  132 |     setError(null);
+  133 |   }, [open, definitions, overrideMap, snapshot]);
+  134 |  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/licensing/license-issue-drawer.tsx
+  125:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/licensing/license-issue-drawer.tsx:125:5
+  123 |   useEffect(() => {
+  124 |     if (!selectedPlan) return;
+> 125 |     setDurationId(
+      |     ^^^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  126 |       selectedPlan.duration.unit === "lifetime"
+  127 |         ? "lifetime"
+  128 |         : selectedPlan.duration.unit === "month" && selectedPlan.duration.value === 3  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/components/settings/member-dialogs.tsx
+   72:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/settings/member-dialogs.tsx:72:5
+  70 |   useEffect(() => {
+  71 |     if (!open) return;
+> 72 |     setEmail("");
+     |     ^^^^^^^^ Avoid calling setState() directly within an effect
+  73 |     setDisplayName("");
+  74 |     setRoleCode(invitable.find((role) => role.code === "operator")?.code ?? invitable[0]?.code ?? "");
+  75 |     setTempPassword("");  react-hooks/set-state-in-effect
+  239:5  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/components/settings/member-dialogs.tsx:239:5
+  237 |   useEffect(() => {
+  238 |     if (!member) return;
+> 239 |     setRoleCode(member.role.code);
+      |     ^^^^^^^^^^^ Avoid calling setState() directly within an effect
+  240 |     setStatus(member.status);
+  241 |     setError(null);
+  242 |     setFieldErrors({});                                                  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/lib/client/session-context.tsx
+  64:10  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/lib/client/session-context.tsx:64:10
+  62 |
+  63 |   useEffect(() => {
+> 64 |     void load();
+     |          ^^^^ Avoid calling setState() directly within an effect
+  65 |   }, [load]);
+  66 |
+  67 |   const logout = useCallback(async () => {  react-hooks/set-state-in-effect
+
+/tmp/stage5-iso/src/lib/client/use-resource.ts
+  30:7  warning  Error: Calling setState synchronously within an effect can trigger cascading renders
+
+Effects are intended to synchronize state between React and external systems such as manually updating the DOM, state management libraries, or other platform APIs. In general, the body of an effect should do one or both of the following:
+* Update external systems with the latest state from React.
+* Subscribe for updates from some external system, calling setState in a callback function when external state changes.
+
+Calling setState synchronously within an effect body causes cascading renders that can hurt performance, and is not recommended. (https://react.dev/learn/you-might-not-need-an-effect).
+
+/tmp/stage5-iso/src/lib/client/use-resource.ts:30:7
+  28 |   useEffect(() => {
+  29 |     if (!path) {
+> 30 |       setData(null);
+     |       ^^^^^^^ Avoid calling setState() directly within an effect
+  31 |       setError(null);
+  32 |       setIsLoading(false);
+  33 |       return;  react-hooks/set-state-in-effect
+
+✖ 50 problems (0 errors, 50 warnings)
+
+
+[validation-exit: 0]
+
+===== 最终调整文件 ESLint =====
+
+[validation-exit: 0]
+
+===== 隔离构建：npm run build =====
+
+> licensing-saas@0.1.0 build
+> node scripts/copy-api-reference.mjs && next build
+
+[api-reference] 已复制 Scalar standalone → public/vendor/scalar-standalone.js（4912231 B）
+▲ Next.js 16.4.3 (Turbopack)
+✓ Running next.config.ts took 118ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+- Cache Components enabled
+- Partial Prefetching enabled
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 11.9s
+  Running TypeScript ...
+  Finished TypeScript in 24.2s ...
+  Collecting page data using 3 workers ...
+  Generating static pages using 3 workers (0/102) ...
+  Generating static pages using 3 workers (25/102)
+  Generating static pages using 3 workers (50/102)
+  Generating static pages using 3 workers (76/102)
+✓ Generating static pages using 3 workers (102/102) in 1709ms
+Turbopack build encountered 5 warnings:
+./src/instrumentation.ts:88:7
+Warning: A Node.js API is used (process.exit at line: 88) which is not supported in the Edge Runtime.
+    Learn more: https://nextjs.org/docs/api-reference/edge-runtime
+  86 |        */
+  87 |       console.error(message);
+> 88 |       process.exit(1);
+     |       ^^^^^^^^^^^^
+  89 |     }
+  90 |     console.warn(`${header}\n- ${issues.join("\n- ")}`);
+  91 |   } else {
+
+Ecmascript file had an error
+
+Import trace:
+  App Route:
+    ./src/instrumentation.ts
+    ./src/app/api/v1/admin/signing-keys/route.ts
+
+
+./src/app/api/v1/admin/signing-keys/route.ts:138:20
+Warning: Dynamic filesystem access causes tracing of the whole project
+  136 |
+  137 |     // 私钥落盘：目录不存在则创建（0700），文件独占创建并显式收紧到 0600。
+> 138 |     const keyDir = resolve(process.cwd(), config.signingKeyDir);
+      |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  139 |     const fileName = `${kid}.pem`;
+  140 |     const keyPath = join(keyDir, fileName);
+  141 |     const pem = privateKey.export({ format: "pem", type: "pkcs8" });
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.resolve(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./src/app/api/v1/admin/signing-keys/route.ts
+    ./src/app/api/v1/admin/signing-keys/route.ts
+
+
+./src/lib/domain/signing-key.ts:38:18
+Warning: Dynamic filesystem access causes tracing of the whole project
+  36 | ...ivateKeyPath(privateKeyRef: string): string {
+  37 | ...e_key_ref 只存文件名；目录来自配置，任何人都不能通过库里的值跳出目录。
+> 38 | ...solve(join(resolve(process.cwd(), config.signingKeyDir), basename(privateKeyRef)));
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  39 | ...
+  40 | ...
+  41 | ...ActiveKey(row: {
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  #1 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/admin/signing-keys/route.ts
+
+  #2 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/oauth/token/route.ts
+
+
+./src/lib/domain/signing-key.ts:38:10
+Warning: Dynamic filesystem access causes tracing of the whole project
+  36 | ... privateKeyPath(privateKeyRef: string): string {
+  37 | ...vate_key_ref 只存文件名；目录来自配置，任何人都不能通过库里的值跳出目录。
+> 38 | ... resolve(join(resolve(process.cwd(), config.signingKeyDir), basename(privateKeyRef)));
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  39 | ...
+  40 | ...
+  41 | ... toActiveKey(row: {
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.resolve(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  #1 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/admin/signing-keys/route.ts
+
+  #2 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/oauth/token/route.ts
+
+
+./src/lib/domain/signing-key.ts:38:23
+Warning: Dynamic filesystem access causes tracing of the whole project
+  36 | ...unction privateKeyPath(privateKeyRef: string): string {
+  37 | ... // private_key_ref 只存文件名；目录来自配置，任何人都不能通过库里的值跳出目录。
+> 38 | ... return resolve(join(resolve(process.cwd(), config.signingKeyDir), basename(privateKeyR...
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  39 | ...
+  40 | ...
+  41 | ...unction toActiveKey(row: {
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.resolve(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  #1 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/admin/signing-keys/route.ts
+
+  #2 [App Route]:
+    ./src/lib/domain/signing-key.ts
+    ./src/app/api/v1/oauth/token/route.ts
+
+
+  Finalizing page optimization ...
+
+Route (app)
+┌ ƒ /
+├ ○ /_not-found
+├ ƒ /api/v1/activation-challenges
+├ ƒ /api/v1/activations
+├ ƒ /api/v1/activations/[activation_id]
+├ ƒ /api/v1/activations/[activation_id]/entitlements
+├ ƒ /api/v1/activations/deactivate
+├ ƒ /api/v1/activations/heartbeat
+├ ƒ /api/v1/admin/activations/[id]/[action]
+├ ƒ /api/v1/admin/audit-logs
+├ ƒ /api/v1/admin/backups/destinations
+├ ƒ /api/v1/admin/backups/destinations/[id]
+├ ƒ /api/v1/admin/backups/destinations/[id]/test
+├ ƒ /api/v1/admin/backups/jobs
+├ ƒ /api/v1/admin/backups/jobs/[id]
+├ ƒ /api/v1/admin/backups/jobs/[id]/restore-test
+├ ƒ /api/v1/admin/backups/jobs/[id]/retry
+├ ƒ /api/v1/admin/backups/jobs/[id]/verify
+├ ƒ /api/v1/admin/backups/overview
+├ ƒ /api/v1/admin/backups/policies
+├ ƒ /api/v1/admin/backups/policies/[id]
+├ ƒ /api/v1/admin/backups/restore-tests
+├ ƒ /api/v1/admin/credentials
+├ ƒ /api/v1/admin/credentials/[id]
+├ ƒ /api/v1/admin/customers
+├ ƒ /api/v1/admin/customers/[id]
+├ ƒ /api/v1/admin/dashboard
+├ ƒ /api/v1/admin/devices
+├ ƒ /api/v1/admin/devices/[id]
+├ ƒ /api/v1/admin/features
+├ ƒ /api/v1/admin/features/[id]
+├ ƒ /api/v1/admin/licenses
+├ ƒ /api/v1/admin/licenses/[id]
+├ ƒ /api/v1/admin/licenses/[id]/[action]
+├ ƒ /api/v1/admin/licenses/[id]/activations
+├ ƒ /api/v1/admin/licenses/[id]/features
+├ ƒ /api/v1/admin/licenses/batch
+├ ƒ /api/v1/admin/licenses/export
+├ ƒ /api/v1/admin/lookups
+├ ƒ /api/v1/admin/me
+├ ƒ /api/v1/admin/me/sessions
+├ ƒ /api/v1/admin/me/sessions/[id]
+├ ƒ /api/v1/admin/members
+├ ƒ /api/v1/admin/members/[id]
+├ ƒ /api/v1/admin/organization
+├ ƒ /api/v1/admin/plans
+├ ƒ /api/v1/admin/plans/[id]
+├ ƒ /api/v1/admin/products
+├ ƒ /api/v1/admin/products/[id]
+├ ƒ /api/v1/admin/products/[id]/features
+├ ƒ /api/v1/admin/roles
+├ ƒ /api/v1/admin/security-alerts
+├ ƒ /api/v1/admin/settings
+├ ƒ /api/v1/admin/signing-keys
+├ ƒ /api/v1/admin/signing-keys/[id]
+├ ƒ /api/v1/admin/usage
+├ ƒ /api/v1/admin/verification-logs
+├ ƒ /api/v1/admin/webhook-deliveries/[id]/replay
+├ ƒ /api/v1/admin/webhooks
+├ ƒ /api/v1/admin/webhooks/[id]
+├ ƒ /api/v1/admin/webhooks/[id]/deliveries
+├ ƒ /api/v1/admin/webhooks/[id]/test
+├ ƒ /api/v1/admin/webhooks/queue
+├ ƒ /api/v1/auth/forgot-password
+├ ƒ /api/v1/auth/login
+├ ƒ /api/v1/auth/logout
+├ ƒ /api/v1/auth/reset-password
+├ ƒ /api/v1/auth/session
+├ ƒ /api/v1/licenses/validate
+├ ƒ /api/v1/oauth/token
+├ ƒ /api/v1/offline-grants
+├ ƒ /api/v1/server/licenses/check
+├ ƒ /api/v1/status
+├ ○ /app
+├ ○ /app/customers
+├   /app/customers/[id]
+│ └ ◐ /app/customers/[id]
+├ ○ /app/dashboard
+├ ○ /app/developer/api
+├ ○ /app/developer/credentials
+├ ○ /app/developer/usage
+├ ○ /app/developer/webhooks
+├   /app/developer/webhooks/[id]
+│ └ ◐ /app/developer/webhooks/[id]
+├ ○ /app/devices
+├   /app/devices/[id]
+│ └ ◐ /app/devices/[id]
+├ ○ /app/features
+├ ○ /app/licenses
+├   /app/licenses/[id]
+│ └ ◐ /app/licenses/[id]
+├ ○ /app/plans
+├ ○ /app/products
+├   /app/products/[id]
+│ └ ◐ /app/products/[id]
+├ ○ /app/security/audit-logs
+├ ○ /app/security/signing-keys
+├ ○ /app/security/verification-logs
+├ ○ /app/settings/backups
+├ ○ /app/settings/members
+├ ○ /app/settings/organization
+├ ○ /app/settings/profile
+├ ○ /app/settings/roles
+├ ○ /app/settings/system
+├ ƒ /developers
+├ ○ /developers/ai-integration-prompt.md
+├ ○ /developers/api-reference
+├ ƒ /developers/authentication
+├ ○ /developers/changelog
+├ ○ /developers/concepts
+├ ○ /developers/errors
+├ ƒ /developers/llms-full.txt
+├ ƒ /developers/llms.txt
+├ ƒ /developers/openapi
+├ ƒ /developers/openapi.json
+├ ƒ /developers/openapi.yaml
+├ ƒ /developers/platforms/browser-extension
+├ ○ /developers/platforms/mini-program
+├ ○ /developers/platforms/web
+├ ○ /developers/platforms/windows
+├ ƒ /developers/quickstart
+├ ○ /developers/rate-limits
+├ ○ /developers/sandbox
+├ ○ /developers/sdks
+├ ○ /developers/status
+├ ○ /developers/webhooks
+├ ○ /forgot-password
+├ ○ /health/live
+├ ƒ /health/ready
+├ ○ /login
+├ ƒ /metrics
+├ ○ /openapi
+└ ○ /reset-password
+
+
+ƒ Proxy (Middleware)
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+ƒ  (Dynamic)            server-rendered on demand
+
+
+[validation-exit: 0]
+
+===== sandbox 全集成：npx vitest run -c vitest.integration.config.ts =====
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.integration.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.5 /tmp/stage5-iso
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归
+[backup-transport] DNS localtest.me -> 127.0.0.1,::1
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > webdav：公网形式域名解析到回环时，连接测试拒绝且记录失败
+[backup-transport] webdav DNS 私网 -> HTTP 200, passed=false, 连接失败: 拒绝连接到非公网地址 127.0.0.1（SSRF 防护）
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > s3：公网形式域名解析到回环时，连接测试拒绝且记录失败
+[backup-transport] s3 DNS 私网 -> HTTP 200, passed=false, 连接失败: 拒绝连接到非公网地址 127.0.0.1（SSRF 防护）
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > sftp：公网形式域名解析到回环时，连接测试拒绝且记录失败
+[backup-transport] sftp DNS 私网 -> HTTP 200, passed=false, 连接失败: 拒绝连接到非公网地址 127.0.0.1（SSRF 防护）
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > webdav：302 指向内网时不跟随，也不把连接测试误报为通过
+[backup-transport] webdav redirect -> HTTP 200, passed=false, upstream=302, redirectHits=1, internalHits=0
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > s3：302 指向内网时不跟随，也不把连接测试误报为通过
+[backup-transport] s3 redirect -> HTTP 200, passed=false, upstream=302, redirectHits=1, internalHits=0
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > webdav：正常端点连接测试通过，真实二进制字节可往返并删除
+[backup-transport] webdav positive -> HTTP 200, passed=true, binary=4096, deleted=true
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > s3：正常端点连接测试通过，真实二进制字节可往返并删除
+[backup-transport] s3 positive -> HTTP 200, passed=true, binary=4096, deleted=true
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > webdav：sandbox 公网 HTTP 可创建/更新，私网仍拒绝且不改库
+[backup-transport] webdav sandbox HTTP POST=201 PATCH=200; metadata PATCH=400 INVALID_REQUEST
+
+stdout | tests/integration/backup-transport.test.ts > 备份连接层安全回归 > s3：sandbox 公网 HTTP 可创建/更新，私网仍拒绝且不改库
+[backup-transport] s3 sandbox HTTP POST=201 PATCH=200; metadata PATCH=400 INVALID_REQUEST
+
+ ✓ tests/integration/backup-transport.test.ts (9 tests) 1785ms
+   ✓ 备份连接层安全回归 (9)
+     ✓ webdav：公网形式域名解析到回环时，连接测试拒绝且记录失败 368ms
+     ✓ webdav：正常端点连接测试通过，真实二进制字节可往返并删除 426ms
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > webdav：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] webdav env=sandbox envConfirmed=false: tlsVerify=true POST=201; tlsVerify=false POST=201; metadata POST=400 INVALID_REQUEST
+
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > s3：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] s3 env=sandbox envConfirmed=false: tlsVerify=true POST=201; tlsVerify=false POST=201; metadata POST=400 INVALID_REQUEST
+
+ ✓ tests/integration/backup-http-policy.test.ts (2 tests) 644ms
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 授权详情 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 客户详情 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 产品详情 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 设备详情 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 Webhook 详情 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 备份目标详情 -> 404 NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话读取组织 B 的六类资源一律 404
+[stage5] 跨租户读 备份作业详情 -> 404 NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 PATCH 授权 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 暂停授权 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 PATCH 客户 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 PATCH 产品 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 PATCH Webhook -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 PATCH 备份目标 -> 404 NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 测试备份目标 -> 404 NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 重传备份作业 -> 404 NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 跨租户隔离 > 组织 A 会话写组织 B 的资源一律 404，写后复查 B 数据未变
+[stage5] 跨租户写 解绑激活 -> 404 RESOURCE_NOT_FOUND
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 签发授权 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 续费 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 暂停 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 撤销 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 解绑激活 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 新增成员 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 新增角色 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 组织设置 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 系统设置 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 新增凭证 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 新增签名密钥 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 新增 Webhook -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > viewer 对全部管理写接口返回 403 且不产生任何数据变化
+[stage5] viewer 写 立即备份 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > operator 对产品/组织写 403，对签发类放行
+[stage5] operator 写 产品 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > operator 对产品/组织写 403，对签发类放行
+[stage5] operator 写 组织 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > operator 对产品/组织写 403，对签发类放行
+[stage5] operator 暂停授权 -> 200 OK
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 角色矩阵 > operator 对产品/组织写 403，对签发类放行
+[stage5] operator 撤销授权 -> 403 FORBIDDEN
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 云元数据 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 私网 10/8 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 私网 192.168/16 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 私网 172.16/12 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook CGNAT -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook IPv6 链路本地 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook IPv6 ULA fd00 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook IPv6 ULA fd12 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook IPv6 回环 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 单标签内网短名 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook 非 https 公网地址 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建 Webhook 时拒绝全部内网/元数据/链路本地/ULA 地址
+[stage5] SSRF Webhook URL 内嵌账密 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV 云元数据 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV 10/8 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV 192.168/16 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV ULA -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV 链路本地 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 WebDAV IPv6 回环 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 S3 172.16/12 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 S3 ULA -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > SSRF 负向 > 创建/更新备份 WebDAV/S3 目标时拒绝内网端点
+[stage5] SSRF 备份目标 PATCH -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 root_path .. -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 root_path ../../etc -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 root_path 编码穿越 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 remote_prefix .. -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 remote_prefix ../../etc -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > root_path / remote_prefix 含 .. 或编码穿越时拒绝
+[stage5] 路径穿越 remote_prefix 编码穿越 -> 400 INVALID_REQUEST
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > 路径穿越与探针边界 > 连接测试的探针文件不写出 root_path，且路径里没有 ..
+[stage5] WebDAV 探针测试 -> 200 OK
+
+stdout | tests/integration/security.test.ts > 阶段5 · 越权与 SSRF 回归 > Webhook 投递不跟随重定向 > 302 指向内网/同源地址时只记录 3xx，不访问跳转目标
+[stage5] Webhook 302 投递 -> 200 OK
+
+ ✓ tests/integration/security.test.ts (12 tests) 2265ms
+ ✓ tests/integration/api.test.ts (12 tests) 1655ms
+
+ Test Files  4 passed (4)
+      Tests  35 passed (35)
+   Start at  19:06:40
+   Duration  7.35s (tests 96%, import 3%, transform 1%)
+
+    Isolate  4 workers spawned · ~164ms startup each (spawn + environment, per file)
+             at least ~493ms faster with isolate: false — reuses workers across files instead of one per file
+
+
+[validation-exit: 0]
+
+===== production 环境确认关闭：联合策略集成 =====
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.integration.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.5 /tmp/stage5-iso
+
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > webdav：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] webdav env=production envConfirmed=false: tlsVerify=true POST=400; tlsVerify=false POST=400; metadata POST=400 INVALID_REQUEST
+
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > s3：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] s3 env=production envConfirmed=false: tlsVerify=true POST=400; tlsVerify=false POST=400; metadata POST=400 INVALID_REQUEST
+
+ ✓ tests/integration/backup-http-policy.test.ts (2 tests) 1023ms
+   ✓ 备份明文 HTTP 与 SSRF 联合策略 (2)
+     ✓ webdav：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝 480ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  19:07:10
+   Duration  1.20s (tests 97%, import 2%, transform 1%)
+
+
+[validation-exit: 0]
+
+===== production 双确认：联合策略集成 =====
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.integration.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.5 /tmp/stage5-iso
+
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > webdav：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] webdav env=production envConfirmed=true: tlsVerify=true POST=400; tlsVerify=false POST=201; metadata POST=400 INVALID_REQUEST
+
+stdout | tests/integration/backup-http-policy.test.ts > 备份明文 HTTP 与 SSRF 联合策略 > s3：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝
+[backup-http-policy] s3 env=production envConfirmed=true: tlsVerify=true POST=400; tlsVerify=false POST=201; metadata POST=400 INVALID_REQUEST
+
+ ✓ tests/integration/backup-http-policy.test.ts (2 tests) 1105ms
+   ✓ 备份明文 HTTP 与 SSRF 联合策略 (2)
+     ✓ webdav：公网 HTTP 必须遵循当前环境的双确认，私网始终拒绝 517ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  19:08:31
+   Duration  1.35s (tests 95%, import 3%, worker 1%, transform 1%)
+
+
+[validation-exit: 0]
+
+===== 匿名页面及数据接口只读复查 =====
+anonymous GET /app/dashboard=200; html_bytes=12329; sensitive_payload_markers=0
+anonymous GET /api/v1/admin/dashboard=401 CLIENT_AUTH_FAILED
+anonymous GET /api/v1/auth/session=401 CLIENT_AUTH_FAILED

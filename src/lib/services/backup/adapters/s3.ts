@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { FetchResult, PutResult, StorageAdapter } from "../types";
 import { assertSafeBackupPath } from "../paths";
 import { BackupAdapterError } from "../types";
+import { backupHttpRequest } from "../http";
 
 /**
  * S3 / S3 兼容存储（规格 16.11.1 P0）。
@@ -19,6 +20,9 @@ export interface S3Options {
   forcePathStyle?: boolean;
   sessionToken?: string;
   tlsVerify?: boolean;
+  /** 由工厂完成明文双确认；不允许绕过私网地址检查。 */
+  allowInsecureHttp?: boolean;
+  allowHttpLoopback?: boolean;
   /** 远端根前缀，由工厂统一拼好传入。 */
   prefix?: string;
 }
@@ -159,13 +163,14 @@ export class S3Adapter implements StorageAdapter {
     const headers = this.signedHeaders(method, key, payloadHash);
     if (body) headers["content-length"] = String(body.length);
 
-    const response = await fetch(this.url(key), {
+    return backupHttpRequest(this.url(key), {
       method,
       headers,
-      body: body ? new Uint8Array(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      body,
+      timeoutMs: 30_000,
+      allowInsecureHttp: this.options.allowInsecureHttp,
+      allowHttpLoopback: this.options.allowHttpLoopback,
     });
-    return response;
   }
 
   async test() {

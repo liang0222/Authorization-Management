@@ -21,9 +21,11 @@
 # 1) 本地门禁（与 CI 一致）
 npm run verify            # typecheck + openapi lint + unit test + build
 
-# 2) 集成测试（需要可用的 PG 与服务）
-npm run db:migrate && npm run db:seed
-TEST_BASE_URL=http://127.0.0.1:3101 npx vitest run tests/integration
+# 2) 集成测试（先按下文准备一次性 sandbox PG 与服务）
+LICENSE_DB_URL="${INTEGRATION_DB_URL:?先设置一次性集成库 URL}" \
+  TEST_BASE_URL=http://127.0.0.1:3102 \
+  TEST_PUBLIC_CLIENT_ID=pc_sandbox_desktop_4a91c7e3b2 \
+  npx vitest run -c vitest.integration.config.ts
 
 # 3) 打不可变标签（禁止用 latest 部署）
 git tag -a v1.5.1 -m "v1.5.1"
@@ -34,6 +36,36 @@ sudo git -C /root/授权saas fetch --tags && sudo git -C /root/授权saas checko
 cd /root/授权saas && npm ci && npx prisma generate && npm run build
 sudo systemctl restart licensing-saas
 ```
+
+#### 集成环境准备（一次性副本）
+
+在临时源码副本或 CI runner 中准备独立 PostgreSQL 实例和空库，例如
+`127.0.0.1:5545/licensing_stage5_local`；3102 为专用测试端口，保留上表的长期环境。
+`db:seed` 会清空业务表，仅对可丢弃的集成库执行。测试的数据库保护要求 URL 含
+`licensing_stage5`；数据库、签名密钥、备份目录和凭证池均须独立。
+
+```bash
+# 在已准备好依赖的一次性源码副本中执行，PG 实例及空库须预先创建。
+export INTEGRATION_DB_URL='postgresql://licensing:licensing_test_pw@127.0.0.1:5545/licensing_stage5_local?schema=public'
+export LICENSE_DB_URL="$INTEGRATION_DB_URL" DEPLOYMENT_ENV=sandbox
+export INTEGRATION_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/licensing-integration.XXXXXX")"
+export SIGNING_KEY_DIR="$INTEGRATION_STATE_DIR/keys" BACKUP_LOCAL_DIR="$INTEGRATION_STATE_DIR/backups"
+export SEED_CREDENTIAL_ENVIRONMENT=sandbox
+export SESSION_SECRET="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+export LICENSE_HMAC_PEPPER="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+export BACKUP_ENCRYPTION_KEY="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+export APP_BASE_URL=http://127.0.0.1:3102 ASSERTION_AUDIENCE=license-api
+export DEV_MAIL_SINK=false DISABLE_WEBHOOK_WORKER=true DISABLE_BACKUP_SCHEDULER=true
+NODE_ENV=test npm run db:migrate && \
+  NODE_ENV=test npm run db:seed && \
+  npm run build && \
+  npm run start -- -p 3102 -H 127.0.0.1
+```
+
+在另一终端设置相同的 `INTEGRATION_DB_URL`，等待 `/api/v1/status` 返回成功后执行第 2 步。
+`NODE_ENV=test` 只用于初始化；`next start` 保持生产模式，配合 `DEPLOYMENT_ENV=sandbox`
+通过原有启动检查。种子显式创建 sandbox 凭证，测试使用对应公开客户端；无需设置
+`ALLOW_DEMO_SEED`。默认 Vitest 配置只收集 unit，集成测试须显式传入独立配置。
 
 每次发布在 `CHANGELOG.md` 记录：版本、commit、迁移 ID、回滚方式。
 数据库变更采用 expand/contract：先加列（可空/有默认）→ 双写 → 回填 → 再删旧列，
