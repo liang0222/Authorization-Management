@@ -81,6 +81,11 @@ export function once(name: string): boolean {
 
 /** 拉起后台任务。幂等：重复调用只会启动一次。 */
 export async function startBackgroundWorkers(): Promise<void> {
+  if (once("idempotency-cleanup")) {
+    const { startIdempotencyCleanup } = await import("@/lib/services/idempotency-cleanup");
+    startIdempotencyCleanup();
+  }
+
   if (process.env.DISABLE_WEBHOOK_WORKER !== "true" && once("webhook")) {
     const { startWebhookWorker } = await import("@/lib/services/webhook-dispatcher");
     startWebhookWorker();

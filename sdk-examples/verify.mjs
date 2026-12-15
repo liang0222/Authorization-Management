@@ -19,8 +19,8 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 
 const BASE = process.env.LICENSE_BASE_URL?.replace(/\/api\/v1$/, "") ?? "http://127.0.0.1:3000";
-const ADMIN_EMAIL = process.env.LICENSE_ADMIN_EMAIL ?? "owner@xinglan.dev";
-const ADMIN_PASSWORD = process.env.LICENSE_ADMIN_PASSWORD ?? "License#2026";
+const ADMIN_EMAIL = process.env.LICENSE_ADMIN_EMAIL ?? "owner@example.invalid";
+const ADMIN_PASSWORD = process.env.LICENSE_ADMIN_PASSWORD ?? "DEMO_ONLY_NotForProd_2026";
 const LICENSE_KEY = process.env.LICENSE_KEY ?? "";
 const LICENSE_ID = process.env.LICENSE_ID ?? "";
 const PRODUCT_ID = process.env.LICENSE_PRODUCT_ID ?? "";

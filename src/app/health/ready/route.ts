@@ -1,4 +1,6 @@
-import { NextResponse } from "next/server";
+import { connection, NextResponse } from "next/server";
+import { access, constants } from "node:fs/promises";
+import { privateKeyPath } from "@/lib/domain/signing-key";
 import { prisma } from "@/lib/db";
 import { config } from "@/lib/config";
 
@@ -13,8 +15,8 @@ async function checkDatabase(): Promise<string | null> {
   try {
     await prisma.$queryRaw`select 1`;
     return null;
-  } catch (error) {
-    return error instanceof Error ? error.message.slice(0, 120) : "database_unavailable";
+  } catch {
+    return "database_unavailable";
   }
 }
 
@@ -33,13 +35,10 @@ async function checkSigningKeys(): Promise<string | null> {
     });
     if (!active) return "no_active_signing_key";
 
-    const { access, constants } = await import("node:fs/promises");
-    const { basename, join, resolve } = await import("node:path");
-    await access(config.signingKeyDir, constants.R_OK);
-
-    // private_key_ref 只存文件名，和 signing-key.ts 一样用 basename 兜住目录穿越。
-    const keyPath = resolve(join(resolve(process.cwd(), config.signingKeyDir), basename(active.private_key_ref)));
-    await access(keyPath, constants.R_OK);
+    await Promise.all([
+      access(config.signingKeyDir, constants.R_OK),
+      access(privateKeyPath(active.private_key_ref), constants.R_OK),
+    ]);
     return null;
   } catch {
     // 不回传路径（探针是免登录端点），只说明「密钥目录或当前私钥文件不可用」。
@@ -48,20 +47,16 @@ async function checkSigningKeys(): Promise<string | null> {
 }
 
 export async function GET() {
-  const checks: Record<string, string | null> = {
-    database: await checkDatabase(),
-    signing_keys: await checkSigningKeys(),
-  };
-  const failures = Object.entries(checks)
-    .filter(([, problem]) => problem !== null)
-    .map(([name, problem]) => ({ name, problem }));
+  await connection();
+  const [database, signingKeys] = await Promise.all([checkDatabase(), checkSigningKeys()]);
+  const ready = database === null && signingKeys === null;
 
   return NextResponse.json(
     {
-      status: failures.length === 0 ? "ready" : "not_ready",
+      status: ready ? "ready" : "not_ready",
       env: config.deploymentEnv,
-      checks,
+      checks: { database, signing_keys: signingKeys },
     },
-    { status: failures.length === 0 ? 200 : 503, headers: { "cache-control": "no-store" } },
+    { status: ready ? 200 : 503, headers: { "cache-control": "no-store" } },
   );
 }

@@ -70,7 +70,7 @@ function runQuiet(cmd: string, args: string[], timeoutMs = 4000): Promise<{ ok: 
     };
     let child;
     try {
-      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       done({ ok: false, stdout: "" });
       return;
@@ -182,7 +182,7 @@ export async function probeEnvironment(options: ProbeOptions): Promise<CheckItem
   /* ---- 声明需要可写的路径 ---- */
   for (const rel of writablePaths) {
     const abs = resolve(projectDir, rel);
-    if (canWrite(abs) || (dirExists(abs) && canWrite(abs))) {
+    if (canWrite(abs)) {
       checks.push(ok(`writable:${rel}`, `可写路径 ${rel}`, abs));
     } else if (!dirExists(abs) && canWrite(resolve(abs, ".."))) {
       checks.push(ok(`writable:${rel}`, `可写路径 ${rel}`, `${abs}（待创建）`));
@@ -199,21 +199,23 @@ export async function probeEnvironment(options: ProbeOptions): Promise<CheckItem
   }
 
   /* ---- 部署形态 ---- */
-  const docker = await runQuiet("docker", ["version", "--format", "{{.Server.Version}}"]);
+  const [docker, systemd, pgDump] = await Promise.all([
+    runQuiet("docker", ["version", "--format", "{{.Server.Version}}"]),
+    runQuiet("systemctl", ["--version"]),
+    runQuiet("pg_dump", ["--version"]),
+  ]);
   checks.push(
     docker.ok
       ? ok("docker", "Docker", `可用（服务端 ${docker.stdout || "unknown"}）`)
       : warn("docker", "Docker", "未检测到可用的 Docker", "用 Docker 部署时才需要；裸机部署可忽略"),
   );
 
-  const systemd = await runQuiet("systemctl", ["--version"]);
   checks.push(
     systemd.ok
       ? ok("systemd", "进程管理", systemd.stdout.split("\n")[0] ?? "systemd")
       : warn("systemd", "进程管理", "未检测到 systemd", "改用其他进程管理器时需自行保证重启"),
   );
 
-  const pgDump = await runQuiet("pg_dump", ["--version"]);
   checks.push(
     pgDump.ok
       ? ok("pg-dump", "迁移前备份能力", pgDump.stdout)

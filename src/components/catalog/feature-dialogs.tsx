@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -65,47 +65,29 @@ function parseDefaultValue(raw: string, valueType: string): unknown {
 export function FeatureFormDialog({
   open,
   onOpenChange,
-  products,
+  products = [],
+  fixedProductId,
   initial,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  products: Array<{ id: string; name: string; code: string }>;
+  products?: Array<{ id: string; name: string }>;
+  fixedProductId?: string;
   initial?: FeatureFormInitial | null;
   onSaved: () => void;
 }) {
   const isEdit = Boolean(initial?.id);
-  const [productId, setProductId] = useState(initial?.productId ?? products[0]?.id ?? "");
-  const [code, setCode] = useState("");
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [valueType, setValueType] = useState("boolean");
-  const [defaultValue, setDefaultValue] = useState("true");
+  const [selectedProduct, setProductId] = useState(initial?.productId);
+  const productId = fixedProductId ?? selectedProduct ?? products[0]?.id ?? "";
+  const [code, setCode] = useState(initial?.code ?? "");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [valueType, setValueType] = useState(initial?.valueType ?? "boolean");
+  const [defaultValue, setDefaultValue] = useState(() => initial ? defaultValueToText(initial.defaultValue) : "true");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (!open) return;
-    if (initial) {
-      setProductId(initial.productId);
-      setCode(initial.code);
-      setName(initial.name);
-      setDescription(initial.description ?? "");
-      setValueType(initial.valueType);
-      setDefaultValue(defaultValueToText(initial.defaultValue));
-    } else {
-      setProductId(products[0]?.id ?? "");
-      setCode("");
-      setName("");
-      setDescription("");
-      setValueType("boolean");
-      setDefaultValue("true");
-    }
-    setError(null);
-    setFieldErrors({});
-  }, [open, initial, products]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -148,6 +130,19 @@ export function FeatureFormDialog({
     }
   };
 
+  const nameField = (
+    <FormField label="功能名称" htmlFor="feature-name" required error={fieldErrors.name}>
+      <Input
+        id="feature-name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="高级设置"
+        required
+      />
+    </FormField>
+  );
+  const formId = fixedProductId ? "create-feature-form" : "feature-form";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[520px]">
@@ -158,24 +153,26 @@ export function FeatureFormDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form id="feature-form" className="space-y-3" onSubmit={submit}>
+        <form id={formId} className="space-y-3" onSubmit={submit}>
           <FormError message={error} />
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="所属产品" required error={fieldErrors.productId}>
-              <Select value={productId} onValueChange={setProductId} disabled={isEdit}>
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="选择产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  {products.map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FormField>
+            {!fixedProductId && (
+              <FormField label="所属产品" required error={fieldErrors.productId}>
+                <Select value={productId} onValueChange={setProductId} disabled={isEdit}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder="选择产品" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {products.map((product) => (
+                      <SelectItem key={product.id} value={product.id}>
+                        {product.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+            )}
             <FormField label="功能编码" htmlFor="feature-code" required error={fieldErrors.code} hint="小写字母、数字、_ 与 .">
               <Input
                 id="feature-code"
@@ -187,17 +184,10 @@ export function FeatureFormDialog({
                 required
               />
             </FormField>
+            {fixedProductId && nameField}
           </div>
 
-          <FormField label="功能名称" htmlFor="feature-name" required error={fieldErrors.name}>
-            <Input
-              id="feature-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="高级设置"
-              required
-            />
-          </FormField>
+          {!fixedProductId && nameField}
 
           <FormField label="说明" htmlFor="feature-description">
             <Textarea
@@ -242,14 +232,14 @@ export function FeatureFormDialog({
             </FormField>
           </div>
 
-          <FormHint>取值类型必须与默认值匹配，否则接口返回 400 并定位到具体字段。</FormHint>
+          {!fixedProductId && <FormHint>取值类型必须与默认值匹配，否则接口返回 400 并定位到具体字段。</FormHint>}
         </form>
 
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={submitting}>
             取消
           </Button>
-          <Button type="submit" form="feature-form" size="sm" disabled={submitting}>
+          <Button type="submit" form={formId} size="sm" disabled={submitting}>
             {submitting ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {isEdit ? "保存修改" : "添加功能"}
           </Button>

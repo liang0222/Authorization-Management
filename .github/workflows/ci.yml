@@ -13,6 +13,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  container-image:
+    name: Docker 镜像与 Compose 配置
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_USER: licensing
+      POSTGRES_PASSWORD: ci-only-not-a-secret
+      POSTGRES_DB: licensing_ci
+      POSTGRES_PASSWORD_URLENCODED: ci-only-not-a-secret
+      SESSION_SECRET: ci-session-secret-0123456789abcdef0123456789
+      LICENSE_HMAC_PEPPER: ci-hmac-pepper-0123456789abcdef0123456789
+      SECRETBOX_KEY: ci-secretbox-key-0123456789abcdef0123456789ab
+      BACKUP_ENCRYPTION_KEY: ci-backup-key-0123456789abcdef0123456789ab
+      APP_BASE_URL: http://127.0.0.1:3200
+      DEPLOYMENT_ENV: sandbox
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验 Compose 配置
+        run: docker compose config >/dev/null
+      - name: 构建运行镜像
+        run: docker build --tag licensing-saas:ci .
+
   static:
     name: 类型 / 契约 / 单测 / 构建
     runs-on: ubuntu-latest
@@ -28,13 +49,13 @@ jobs:
       - name: TypeScript
         run: npm run typecheck
       - name: ESLint
-        # 阶段 7：不再 continue-on-error。存量 React Compiler 两条规则已在
-        # eslint.config.mjs 降为 warn 并登记 ESLINT_DEBT.md；其余 error 一律拦截。
         run: npm run lint
       - name: OpenAPI 契约 lint
         run: npm run lint:openapi
       - name: 单元测试
         run: npm run test
+      - name: 独立安装器测试
+        run: npm run test:installer
       - name: 生产构建
         run: npm run build
         env:
@@ -49,13 +70,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: 生产依赖 critical 门禁
-        # 只拦 critical；high 及以下由下一步打印，不阻断合并。
-        run: npm audit --omit=dev --audit-level=critical
+      - name: 生产依赖 high 及以上门禁
+        run: npm audit --omit=dev --audit-level=high
       - name: 全量依赖审计（含 dev，仅报告）
-        # 显式 `|| true` 让步骤保持绿色，同时完整输出 high/medium/low；
-        # 这里不是 continue-on-error，门禁步骤本身仍会失败。
-        run: npm audit --audit-level=critical || true
+        run: npm audit || true
 
   integration:
     name: 集成测试（真实 PostgreSQL）
@@ -67,23 +85,27 @@ jobs:
         env:
           POSTGRES_USER: licensing
           POSTGRES_PASSWORD: licensing_ci_pw
-          POSTGRES_DB: licensing
+          POSTGRES_DB: licensing_stage5_ci
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U licensing -d licensing"
+          --health-cmd "pg_isready -U licensing -d licensing_stage5_ci"
           --health-interval 10s --health-timeout 5s --health-retries 10
     env:
-      LICENSE_DB_URL: postgresql://licensing:licensing_ci_pw@127.0.0.1:5432/licensing?schema=public
+      # security.test.ts 仅允许 licensing_stage5 专用库；与凭证、文件目录一起隔离。
+      LICENSE_DB_URL: postgresql://licensing:licensing_ci_pw@127.0.0.1:5432/licensing_stage5_ci?schema=public
       SESSION_SECRET: ci-session-secret-0123456789abcdef0123456789
       LICENSE_HMAC_PEPPER: ci-hmac-pepper-0123456789abcdef0123456789
       BACKUP_ENCRYPTION_KEY: ci-backup-key-0123456789abcdef0123456789ab
       APP_BASE_URL: http://127.0.0.1:3000
       ASSERTION_AUDIENCE: license-api
-      DEPLOYMENT_ENV: development
+      # next start 使用 NODE_ENV=production；业务身份仍是隔离的 sandbox。
+      DEPLOYMENT_ENV: sandbox
+      SEED_CREDENTIAL_ENVIRONMENT: sandbox
       DEV_MAIL_SINK: "false"
       DISABLE_WEBHOOK_WORKER: "true"
       DISABLE_BACKUP_SCHEDULER: "true"
       TEST_BASE_URL: http://127.0.0.1:3000
+      TEST_PUBLIC_CLIENT_ID: pc_sandbox_desktop_4a91c7e3b2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -92,7 +114,15 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npx prisma generate
+      - name: 隔离测试目录与密钥
+        run: |
+          echo "SIGNING_KEY_DIR=$RUNNER_TEMP/licensing-ci/keys" >> "$GITHUB_ENV"
+          echo "BACKUP_LOCAL_DIR=$RUNNER_TEMP/licensing-ci/backups" >> "$GITHUB_ENV"
+          echo "SECRETBOX_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - name: 建表并灌种子
+        # 仅此步骤使用 test；保留生产 seed 硬闸，不设置 ALLOW_DEMO_SEED。
+        env:
+          NODE_ENV: test
         run: |
           npx prisma migrate deploy
           npm run db:seed
@@ -104,9 +134,9 @@ jobs:
         run: |
           npm run start -- -p 3000 -H 127.0.0.1 &
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3000/api/v1/status >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:3000/health/ready >/dev/null; then break; fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:3000/api/v1/status >/dev/null
+          curl -fsS http://127.0.0.1:3000/health/ready >/dev/null
       - name: 集成测试
-        run: npx vitest run tests/integration
+        run: npm run test:integration

@@ -78,7 +78,8 @@ export async function createAdapter(row: AdapterRow, organizationId: string): Pr
   // 兜底：即使有历史配置绕过了 API 校验（或从别的入口直接建适配器），也不替调用方访问内网。
   assertBackupEndpointAllowed(
     { providerType: row.provider_type, endpointUrl: row.endpoint_url },
-    { allowHttpLoopback: config.deploymentEnv !== "production" },
+    // 此处只判 SSRF；明文协议由下方双重确认决定，不能提前把已确认公网 HTTP 拦掉。
+    { allowHttpLoopback: config.deploymentEnv !== "production", allowHttp: true },
   );
 
   // 明文 http 的双重确认（阶段 4）：生产环境下 http + 非回环，必须同时满足
@@ -121,6 +122,8 @@ export async function createAdapter(row: AdapterRow, organizationId: string): Pr
         secretAccessKey: cred.secretAccessKey,
         sessionToken: cred.sessionToken,
         tlsVerify: row.tls_verify,
+        allowInsecureHttp: insecureGuard.allowed,
+        allowHttpLoopback: config.deploymentEnv !== "production",
         prefix,
       });
     }
@@ -137,12 +140,9 @@ export async function createAdapter(row: AdapterRow, organizationId: string): Pr
         username: cred.username,
         password: cred.password,
         prefix,
-        // 适配器这一层只回答「这个地址本身能不能用 http」，收不放宽由上面的 insecureGuard 决定：
-        // - 非生产：维持原行为；
-        // - 回环地址（localhost / 127.0.0.0/8 / ::1 / 0.0.0.0）：本来就是本机进程内通信，不受限；
-        // - 生产 + 非回环：只有 insecureGuard.allowed 为真（双重确认齐了）才会走到这里。
-        allowInsecureHttp:
-          config.deploymentEnv !== "production" || insecureGuard.loopback || row.tls_verify === false,
+        // 明文放行与回环例外独立：双确认不允许在生产访问回环或私网。
+        allowInsecureHttp: insecureGuard.allowed,
+        allowHttpLoopback: config.deploymentEnv !== "production",
       });
     }
 

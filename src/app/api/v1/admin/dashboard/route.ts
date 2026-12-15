@@ -2,157 +2,120 @@ import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { withAdmin } from "@/lib/auth/guard";
 import { okResponse } from "@/lib/http/api";
+import { EFFECTIVE_STATUS_EXPR } from "@/lib/services/license-list";
 
-const EFFECTIVE_STATUS_CASE = `
-  CASE
-    WHEN p.status <> 'active' THEN 'product_disabled'
-    WHEN l.admin_status = 'revoked' THEN 'revoked'
-    WHEN l.admin_status = 'cancelled' THEN 'cancelled'
-    WHEN l.admin_status = 'suspended' THEN 'suspended'
-    WHEN l.admin_status = 'draft' THEN 'draft'
-    WHEN ((l.activation_count = 0 AND l.starts_at IS NULL)
-          AND l.activation_deadline_at IS NOT NULL
-          AND l.activation_deadline_at < now()) THEN 'activation_window_expired'
-    WHEN l.starts_at IS NOT NULL AND l.starts_at > now() THEN 'not_yet_valid'
-    WHEN l.expires_at IS NOT NULL AND l.expires_at <= now() THEN 'expired'
-    ELSE 'active'
-  END
-`;
-
-/** 工作台数据总览：全部指标来自真实查询，不做前端假数据。 */
+/** 工作台数据总览。 */
 export async function GET(req: NextRequest) {
   return withAdmin(req, "dashboard:read", async ({ session, requestId }) => {
     const organizationId = session.organization.id;
-    // 图表按组织时区切日，而不是按服务器 UTC 切日，否则「今天」会错开 8 小时。
     const timeZone = session.organization.timezone || "UTC";
-
-    const [
-      statusRows,
-      licenseTotals,
-      activeDevices,
-      recentActivations,
-      expiringSoon,
-      verification24h,
-      auditCount7d,
-    ] = await Promise.all([
-      prisma.$queryRawUnsafe<Array<{ status: string; total: bigint }>>(
-        `SELECT (${EFFECTIVE_STATUS_CASE}) AS status, count(*)::bigint AS total
-         FROM licenses l JOIN products p ON p.id = l.product_id
-         WHERE l.organization_id = $1::uuid AND l.deleted_at IS NULL
-         GROUP BY 1 ORDER BY 2 DESC`,
-        organizationId,
-      ),
-      prisma.licenses.count({ where: { organization_id: organizationId, deleted_at: null } }),
-      prisma.activations.count({ where: { organization_id: organizationId, status: "active" } }),
-      prisma.activation_events.count({
-        where: {
-          organization_id: organizationId,
-          event_type: "activation.created",
-          created_at: { gte: new Date(Date.now() - 7 * 86_400_000) },
-        },
-      }),
-      prisma.licenses.count({
-        where: {
-          organization_id: organizationId,
-          deleted_at: null,
-          admin_status: { in: ["pending", "active"] },
-          expires_at: { gt: new Date(), lt: new Date(Date.now() + 30 * 86_400_000) },
-        },
-      }),
-      prisma.$queryRawUnsafe<Array<{ total: bigint; failed: bigint; avg_latency: number | null }>>(
-        `SELECT count(*)::bigint AS total,
-                count(*) FILTER (WHERE response_status >= 400)::bigint AS failed,
-                avg(latency_ms)::float AS avg_latency
-         FROM api_request_logs
-         WHERE organization_id = $1::uuid AND created_at >= now() - interval '24 hours'`,
-        organizationId,
-      ),
-      prisma.audit_logs.count({
-        where: { organization_id: organizationId, created_at: { gte: new Date(Date.now() - 7 * 86_400_000) } },
-      }),
-    ]);
-
-    const [activationSeries, verificationSeries, topProducts, nextToExpire, recentAudit] =
+    const [statusRows, [weekly], [verification24h], series, topProducts, nextToExpire, recentAudit] =
       await Promise.all([
-        prisma.$queryRawUnsafe<Array<{ day: string; total: bigint }>>(
-          `WITH buckets AS (
-             SELECT (date_trunc('day', now() AT TIME ZONE $2) - (n || ' days')::interval) AS day
-             FROM generate_series(0, 13) AS n
+        prisma.$queryRawUnsafe<Array<{ status: string; total: bigint; expiring: bigint }>>(
+          `SELECT (${EFFECTIVE_STATUS_EXPR}) AS status, count(*) AS total,
+                  count(*) FILTER (WHERE l.admin_status IN ('pending', 'active')
+                    AND l.expires_at > now() AND l.expires_at < now() + interval '720 hours') AS expiring
+           FROM licenses l JOIN products p ON p.id = l.product_id
+           WHERE l.organization_id = $1::uuid AND l.deleted_at IS NULL
+           GROUP BY 1 ORDER BY 2 DESC`,
+          organizationId,
+        ),
+        prisma.$queryRaw<Array<{ activations: bigint; audits: bigint }>>`
+          SELECT (SELECT count(*) FROM activation_events WHERE organization_id = ${organizationId}::uuid
+                    AND event_type = 'activation.created' AND created_at >= now() - interval '168 hours') AS activations,
+                 (SELECT count(*) FROM audit_logs WHERE organization_id = ${organizationId}::uuid
+                    AND created_at >= now() - interval '168 hours') AS audits
+        `,
+        prisma.$queryRawUnsafe<Array<{ total: bigint; failed: bigint; avg_latency: number | null }>>(
+          `SELECT count(*) AS total, count(*) FILTER (WHERE response_status >= 400) AS failed,
+                  avg(latency_ms)::float AS avg_latency
+           FROM api_request_logs
+           WHERE organization_id = $1::uuid AND created_at >= now() - interval '24 hours'`,
+          organizationId,
+        ),
+        // 按组织当地日历补齐 14 天。先限制时间范围，再分组，避免给所有历史日志转换时区。
+        prisma.$queryRawUnsafe<Array<{ day: string; activations: bigint; total: bigint; failed: bigint }>>(
+          `WITH days AS (
+             SELECT (now() AT TIME ZONE $2::text)::date - n AS day FROM generate_series(0, 13) n
+           ), events AS (
+             SELECT (created_at AT TIME ZONE $2::text)::date AS day, count(*) AS total
+             FROM activation_events
+             WHERE organization_id = $1::uuid AND event_type = 'activation.created'
+               AND created_at >= ((SELECT min(day) FROM days)::timestamp AT TIME ZONE $2::text)
+             GROUP BY 1
+           ), checks AS (
+             SELECT (created_at AT TIME ZONE $2::text)::date AS day, count(*) AS total,
+                    count(*) FILTER (WHERE response_status >= 400) AS failed
+             FROM api_request_logs
+             WHERE organization_id = $1::uuid
+               AND created_at >= ((SELECT min(day) FROM days)::timestamp AT TIME ZONE $2::text)
+             GROUP BY 1
            )
-           SELECT to_char(b.day, 'YYYY-MM-DD') AS day, count(e.id)::bigint AS total
-           FROM buckets b
-           LEFT JOIN activation_events e
-             ON e.organization_id = $1::uuid AND e.event_type = 'activation.created'
-            AND date_trunc('day', e.created_at AT TIME ZONE $2) = b.day
-           GROUP BY b.day ORDER BY b.day`,
+           SELECT to_char(d.day, 'YYYY-MM-DD') AS day, coalesce(e.total, 0) AS activations,
+                  coalesce(c.total, 0) AS total, coalesce(c.failed, 0) AS failed
+           FROM days d LEFT JOIN events e USING (day) LEFT JOIN checks c USING (day)
+           ORDER BY d.day`,
           organizationId,
           timeZone,
         ),
-        prisma.$queryRawUnsafe<Array<{ day: string; total: bigint; failed: bigint }>>(
-          `WITH buckets AS (
-             SELECT (date_trunc('day', now() AT TIME ZONE $2) - (n || ' days')::interval) AS day
-             FROM generate_series(0, 13) AS n
-           )
-           SELECT to_char(b.day, 'YYYY-MM-DD') AS day,
-                  count(l.id)::bigint AS total,
-                  count(l.id) FILTER (WHERE l.response_status >= 400)::bigint AS failed
-           FROM buckets b
-           LEFT JOIN api_request_logs l
-             ON l.organization_id = $1::uuid
-            AND date_trunc('day', l.created_at AT TIME ZONE $2) = b.day
-           GROUP BY b.day ORDER BY b.day`,
-          organizationId,
-          timeZone,
-        ),
-        prisma.$queryRawUnsafe<
-          Array<{ id: string; name: string; code: string; product_type: string; licenses: bigint; devices: bigint }>
-        >(
+        // 分别聚合后再关联，避免单产品的授权数与设备数相乘。窗口总数在 LIMIT 前计算。
+        prisma.$queryRawUnsafe<Array<{
+          id: string; name: string; code: string; product_type: string;
+          licenses: bigint; devices: bigint; total_devices: bigint;
+        }>>(
           `SELECT p.id, p.name, p.code, p.product_type::text AS product_type,
-                  count(DISTINCT l.id)::bigint AS licenses,
-                  count(DISTINCT a.id)::bigint AS devices
+                  coalesce(l.total, 0) AS licenses, coalesce(a.total, 0) AS devices,
+                  sum(coalesce(a.total, 0)) OVER ()::bigint AS total_devices
            FROM products p
-           LEFT JOIN licenses l ON l.product_id = p.id AND l.deleted_at IS NULL
-             AND l.admin_status IN ('pending','active')
-           LEFT JOIN activations a ON a.product_id = p.id AND a.status = 'active'
+           LEFT JOIN (
+             SELECT product_id, count(*) AS total FROM licenses
+             WHERE organization_id = $1::uuid AND deleted_at IS NULL AND admin_status IN ('pending', 'active')
+             GROUP BY product_id
+           ) l ON l.product_id = p.id
+           LEFT JOIN (
+             SELECT product_id, count(*) AS total FROM activations
+             WHERE organization_id = $1::uuid AND status = 'active'
+             GROUP BY product_id
+           ) a ON a.product_id = p.id
            WHERE p.organization_id = $1::uuid
-           GROUP BY p.id ORDER BY licenses DESC LIMIT 5`,
+           ORDER BY licenses DESC, p.id LIMIT 5`,
           organizationId,
         ),
-        prisma.licenses.findMany({
-          where: {
-            organization_id: organizationId,
-            deleted_at: null,
-            admin_status: { in: ["pending", "active"] },
-            expires_at: { gt: new Date() },
-          },
-          orderBy: { expires_at: "asc" },
-          take: 8,
-          include: {
-            products: { select: { name: true } },
-            customers: { select: { name: true } },
-          },
-        }),
-        prisma.audit_logs.findMany({
-          where: { organization_id: organizationId },
-          orderBy: { created_at: "desc" },
-          take: 8,
-        }),
+        prisma.$queryRaw<Array<{
+          id: string;
+          expires_at: Date;
+          admin_status: string;
+          product_name: string;
+          customer_name: string;
+        }>>`
+          SELECT l.id, l.expires_at, l.admin_status, p.name AS product_name, c.name AS customer_name
+          FROM licenses l JOIN products p ON p.id = l.product_id JOIN customers c ON c.id = l.customer_id
+          WHERE l.organization_id = ${organizationId}::uuid AND l.deleted_at IS NULL
+            AND l.admin_status IN ('pending', 'active') AND l.expires_at > now()
+          ORDER BY l.expires_at ASC LIMIT 8
+        `,
+        prisma.$queryRaw<Array<{
+          id: bigint; action: string; resource_type: string; resource_id: string | null;
+          actor_name: string | null; created_at: Date;
+        }>>`
+          SELECT a.id, a.action, a.resource_type, a.resource_id, u.display_name AS actor_name, a.created_at
+          FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id
+          WHERE a.organization_id = ${organizationId}::uuid
+          ORDER BY a.created_at DESC LIMIT 8
+        `,
       ]);
 
     const statusMap: Record<string, number> = {};
-    for (const row of statusRows) statusMap[row.status] = Number(row.total);
+    let licenseTotals = 0;
+    let expiringSoon = 0;
+    for (const row of statusRows) {
+      statusMap[row.status] = Number(row.total);
+      licenseTotals += Number(row.total);
+      expiringSoon += Number(row.expiring);
+    }
 
-    const actorIds = Array.from(new Set(recentAudit.map((row) => row.actor_id).filter((id): id is string => Boolean(id))));
-    const actors = actorIds.length
-      ? await prisma.users.findMany({
-          where: { id: { in: actorIds } },
-          select: { id: true, display_name: true },
-        })
-      : [];
-    const actorMap = new Map(actors.map((actor) => [actor.id, actor.display_name]));
-
-    const verificationTotal = Number(verification24h[0]?.total ?? 0);
-    const verificationFailed = Number(verification24h[0]?.failed ?? 0);
+    const verificationTotal = Number(verification24h.total ?? 0);
+    const verificationFailed = Number(verification24h.failed ?? 0);
 
     return okResponse(
       {
@@ -163,22 +126,22 @@ export async function GET(req: NextRequest) {
           expiringIn30Days: expiringSoon,
           suspended: statusMap.suspended ?? 0,
           revoked: statusMap.revoked ?? 0,
-          activeDevices,
-          activationsLast7Days: recentActivations,
+          activeDevices: Number(topProducts[0]?.total_devices ?? 0),
+          activationsLast7Days: Number(weekly.activations),
           verification24h: {
             total: verificationTotal,
             failed: verificationFailed,
             successRate: verificationTotal === 0 ? null : 1 - verificationFailed / verificationTotal,
-            avgLatencyMs: Math.round(Number(verification24h[0]?.avg_latency ?? 0)),
+            avgLatencyMs: Math.round(Number(verification24h.avg_latency ?? 0)),
           },
-          auditEvents7Days: auditCount7d,
+          auditEvents7Days: Number(weekly.audits),
         },
         statusDistribution: Object.entries(statusMap).map(([status, total]) => ({ status, total })),
-        activationSeries: activationSeries.map((row) => ({
+        activationSeries: series.map((row) => ({
           date: row.day,
-          total: Number(row.total),
+          total: Number(row.activations),
         })),
-        verificationSeries: verificationSeries.map((row) => ({
+        verificationSeries: series.map((row) => ({
           date: row.day,
           total: Number(row.total),
           failed: Number(row.failed),
@@ -193,9 +156,9 @@ export async function GET(req: NextRequest) {
         })),
         expiringSoon: nextToExpire.map((row) => ({
           id: row.id,
-          productName: row.products.name,
-          customerName: row.customers.name,
-          expiresAt: row.expires_at?.toISOString() ?? null,
+          productName: row.product_name,
+          customerName: row.customer_name,
+          expiresAt: row.expires_at.toISOString(),
           adminStatus: row.admin_status,
         })),
         recentAudit: recentAudit.map((row) => ({
@@ -203,7 +166,7 @@ export async function GET(req: NextRequest) {
           action: row.action,
           resourceType: row.resource_type,
           resourceId: row.resource_id,
-          actorName: row.actor_id ? actorMap.get(row.actor_id) ?? "系统" : "系统",
+          actorName: row.actor_name ?? "系统",
           createdAt: row.created_at.toISOString(),
         })),
       },

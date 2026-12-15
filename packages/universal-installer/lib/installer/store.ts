@@ -28,7 +28,7 @@ import {
   writeSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type {
   InstallAttempt,
   InstallSnapshot,
@@ -68,9 +68,7 @@ export interface StoredState {
 }
 
 export function dataRoot(): string {
-  const raw = process.env.INSTALLER_DATA_DIR?.trim();
-  const root = raw && raw.length > 0 ? raw : DEFAULT_DATA_ROOT;
-  return resolve(root);
+  return resolve(process.env.INSTALLER_DATA_DIR?.trim() || DEFAULT_DATA_ROOT);
 }
 
 /** 项目标识会拼进路径，必须挡住 `../` 与绝对路径。 */
@@ -79,9 +77,8 @@ export function projectDataDir(projectId: string): string {
     throw new Error(`非法项目标识：${projectId}`);
   }
   const root = dataRoot();
-  const dir = resolve(join(root, projectId));
-  // resolve 之后再确认仍在 root 之下，双保险。
-  if (dir !== join(root, projectId) || !dir.startsWith(root + "/")) {
+  const dir = resolve(root, projectId);
+  if (dirname(dir) !== root) {
     throw new Error(`项目数据目录越界：${dir}`);
   }
   return dir;
@@ -194,7 +191,7 @@ export function transitionState(
     tampered: patch.tampered ?? prev?.tampered,
     lastAttemptId: patch.lastAttemptId ?? prev?.lastAttemptId,
     adminEmail: patch.adminEmail ?? prev?.adminEmail,
-    reason: patch.reason ?? patch.reason ?? prev?.reason,
+    reason: patch.reason ?? prev?.reason,
   };
   writeState(dir, next);
   return next;
@@ -224,13 +221,8 @@ export function readAttempt(dir: string, id: string): InstallAttempt | null {
   }
 }
 
-export function latestAttempt(dir: string): InstallAttempt | null {
-  const state = readState(dir);
-  if (state?.lastAttemptId) {
-    const found = readAttempt(dir, state.lastAttemptId);
-    if (found) return found;
-  }
-  return null;
+export function latestAttempt(dir: string, state = readState(dir)): InstallAttempt | null {
+  return state?.lastAttemptId ? readAttempt(dir, state.lastAttemptId) : null;
 }
 
 /* -------------------------------------------------------------------- 日志 */
@@ -303,11 +295,12 @@ export interface SnapshotInput {
  *   5. 以上都不成立 → UNINSTALLED
  */
 export function buildSnapshot(dir: string, input: SnapshotInput): InstallSnapshot {
+  const storedState = readState(dir);
   const base: Omit<InstallSnapshot, "state" | "source" | "tampered" | "adopted" | "reason"> = {
     projectId: input.projectId,
     projectVersion: input.projectVersion,
     installerVersion: INSTALLER_VERSION,
-    attempt: latestAttempt(dir) ?? undefined,
+    attempt: latestAttempt(dir, storedState) ?? undefined,
   };
 
   /*
@@ -317,7 +310,6 @@ export function buildSnapshot(dir: string, input: SnapshotInput): InstallSnapsho
    * 被判定成 adopted 并写下一把 adopted=true 的锁——此后永远显示「已安装」，
    * 用户再也没法继续安装。规格要求支持失败恢复，所以这里必须先认自己的在途状态。
    */
-  const storedState = readState(dir);
   const inFlightState =
     storedState &&
     (storedState.state === "INSTALLING" ||

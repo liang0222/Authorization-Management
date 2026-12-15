@@ -76,12 +76,12 @@ describe("阶段5 · 越权与 SSRF 回归", () => {
     ({ prisma } = await import("@/lib/db"));
     const { hashPassword } = await import("@/lib/auth/password");
 
-    owner = await login("owner@xinglan.dev", "License#2026");
-    viewer = await login("audit@xinglan.dev", "License#2026");
-    operator = await login("ops@xinglan.dev", "License#2026");
+    owner = await login("owner@example.invalid", "DEMO_ONLY_NotForProd_2026");
+    viewer = await login("audit@xinglan.dev", "DEMO_ONLY_NotForProd_2026");
+    operator = await login("ops@xinglan.dev", "DEMO_ONLY_NotForProd_2026");
     ctxA = await desktopContext(owner);
 
-    const ownerA = await prisma.users.findFirstOrThrow({ where: { email: "owner@xinglan.dev" } });
+    const ownerA = await prisma.users.findFirstOrThrow({ where: { email: "owner@example.invalid" } });
     userAId = ownerA.id;
     // 给 A 组织准备一条真实授权：viewer/operator 的写接口需要一个存在的目标，
     // 同时跨租户写测试失败时也能看出 A 自己的数据是否被误改。

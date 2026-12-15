@@ -1,5 +1,7 @@
 "use client";
 
+import { replaceQuery, setFilters } from "@/components/app/list-query";
+import type { PageResult } from "@/lib/types";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,25 +14,18 @@ import {
 
 /** 分页条：页码基于服务端返回的 pageCount，不臆造数据。 */
 export function PaginationBar({
-  page,
-  pageCount,
-  total,
-  pageSize,
-  onPageChange,
-  onPageSizeChange,
+  data,
   disabled = false,
   unit = "条",
 }: {
-  page: number;
-  pageCount: number;
-  total: number;
-  pageSize: number;
-  onPageChange: (page: number) => void;
-  onPageSizeChange?: (size: number) => void;
+  data: Omit<PageResult<unknown>, "items">;
   disabled?: boolean;
   unit?: string;
 }) {
+  const { page, pageCount, total, pageSize } = data;
   const pages = buildPageList(page, pageCount);
+  const sizes = [10, 20, 50, 100];
+  if (!sizes.includes(pageSize)) sizes.push(pageSize);
   return (
     <div className="flex flex-col gap-3 px-3 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
       <p className="text-xs text-muted-foreground">
@@ -38,31 +33,29 @@ export function PaginationBar({
         <span className="tabular font-medium text-foreground">{page}</span> / {pageCount} 页
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        {onPageSizeChange ? (
-          <Select
-            value={String(pageSize)}
-            onValueChange={(value) => onPageSizeChange(Number(value))}
-            disabled={disabled}
-          >
-            <SelectTrigger size="sm" className="h-7 w-[104px] text-xs" aria-label="每页条数">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {[10, 20, 50, 100].map((size) => (
-                <SelectItem key={size} value={String(size)}>
-                  每页 {size} 条
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
+        <Select
+          value={String(pageSize)}
+          onValueChange={(value) => setFilters({ pageSize: value })}
+          disabled={disabled}
+        >
+          <SelectTrigger size="sm" className="h-7 w-[104px] text-xs" aria-label="每页条数">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {sizes.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                每页 {size} 条
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <div className="flex items-center gap-1">
           <Button
             size="icon-sm"
             variant="outline"
             aria-label="上一页"
             disabled={disabled || page <= 1}
-            onClick={() => onPageChange(page - 1)}
+            onClick={() => replaceQuery({ page: page - 1 })}
           >
             <ChevronLeft className="size-4" />
           </Button>
@@ -79,7 +72,7 @@ export function PaginationBar({
                 className="min-w-7 tabular px-2"
                 aria-current={item === page ? "page" : undefined}
                 disabled={disabled}
-                onClick={() => onPageChange(item)}
+                onClick={() => replaceQuery({ page: item })}
               >
                 {item}
               </Button>
@@ -90,7 +83,7 @@ export function PaginationBar({
             variant="outline"
             aria-label="下一页"
             disabled={disabled || page >= pageCount}
-            onClick={() => onPageChange(page + 1)}
+            onClick={() => replaceQuery({ page: page + 1 })}
           >
             <ChevronRight className="size-4" />
           </Button>

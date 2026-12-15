@@ -1,7 +1,7 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 .yarn/*
@@ -32,7 +32,12 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
-!.env.example
+*.env
+*.env.local
+*.dump
+*.zmbk
+/archive-inventory.txt
+/licensing-saas-source-*.zip*
 
 # vercel
 .vercel
@@ -50,6 +55,7 @@ next-env.d.ts
 /.keys-prod/
 /.keys-sandbox/
 /.backups/
+/.backups-prod/
 /.backups-sandbox/
 
 # 会话工具目录（DSH / Claude 本地状态）

@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { expectFileMode } from "./file-mode";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -84,7 +85,7 @@ describe("写运行配置", () => {
     expect(result.path).toBe(path);
     expect(result.keys.sort()).toEqual(["A", "B"]);
     expect(result.bytes).toBeGreaterThan(0);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectFileMode(path, 0o600);
     const text = readFileSync(path, "utf8");
     expect(text).toContain("A=1");
     expect(text).toContain("B=2");
@@ -96,7 +97,7 @@ describe("写运行配置", () => {
     const result = writeRuntimeConfig({ path, values: { NEW: "2" } });
     expect(result.backupPath).toBeTruthy();
     expect(readFileSync(result.backupPath!, "utf8")).toBe("OLD=1\n");
-    expect(statSync(result.backupPath!).mode & 0o777).toBe(0o600);
+    expectFileMode(result.backupPath!, 0o600);
   });
 
   it("备份可以关掉", () => {

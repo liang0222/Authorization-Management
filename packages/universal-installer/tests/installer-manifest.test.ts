@@ -124,7 +124,7 @@ describe("Manifest 秘密泄漏检查（规格：禁止写入密码类秘密）"
   it("secret 字段不允许带默认值", () => {
     const m = clone();
     const password = m.fields.admin.find((f) => f.key === "password")!;
-    password.default = "License#2026";
+    password.default = "DEMO_ONLY_NotForProd_2026";
     const leaks = findManifestSecretLeaks(m);
     expect(leaks.length).toBeGreaterThan(0);
     expect(validateManifest(m).ok).toBe(false);

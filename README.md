@@ -3,12 +3,12 @@
 面向 ISV 的通用软件授权管理 SaaS 的管理后台。核心业务：给软件产品定义功能与套餐、
 给客户签发授权码、按设备绑定激活、按周期续费与暂停，并把每一次验证与每一次人工操作都留痕。
 
-技术栈（未替换、未降级）：
+技术栈
 
 ```
-Next.js 16.4.3（App Router + Cache Components）
+Next.js 16.4.6（App Router + Cache Components）
 React 19.3 · TypeScript 5
-Tailwind CSS 4 · shadcn/ui（radix-nova，29 个组件）
+Tailwind CSS 4 · shadcn/ui（radix-nova）
 Prisma 7.10.1 + PostgreSQL 16（驱动适配器 @prisma/adapter-pg）
 Vitest 5（单元 + 集成）· Playwright 1.64（端到端）
 ```
@@ -21,64 +21,29 @@ Vitest 5（单元 + 集成）· Playwright 1.64（端到端）
 
 ```bash
 docker run -d --name licensing-pg \
-  -e POSTGRES_PASSWORD=licensing_dev_pw \
+  -e POSTGRES_PASSWORD=local_dev_placeholder_only \
   -e POSTGRES_USER=licensing \
   -e POSTGRES_DB=licensing \
-  -p 55432:5432 postgres:16-alpine
+  -p 127.0.0.1:55432:5432 postgres:16-alpine
 ```
 
-### 1.2 装依赖、生成 Prisma Client、建表、灌种子
+### 1.2 安装依赖，初始化独立开发库
+
+需要 Node.js 22+ 和 npm 10+。在 Bash 中执行以下示例。先确认上面的容器已启动、数据库能接受连接，且 `licensing` 是可清空的开发库。
+
+> **`npm run db:seed` 会清空业务数据并重新生成演示密钥。** 迁移、种子脚本与应用都使用 `LICENSE_DB_URL`。把它设为本次专用数据库，并为该实例指定独立的签名和备份目录。种子脚本使用 `TRUNCATE ... RESTART IDENTITY CASCADE`，会影响同库的其他实例。[种子脚本](prisma/seed.ts)
 
 ```bash
-npm install
-npx prisma generate    # 生成 Prisma Client 到 src/generated/prisma
-npm run db:migrate     # prisma migrate deploy
-npm run db:seed        # 重建演示数据
+export LICENSE_DB_URL="postgresql://licensing:local_dev_placeholder_only@127.0.0.1:55432/licensing?schema=public"
+export SIGNING_KEY_DIR=.keys
+export BACKUP_LOCAL_DIR=.backups
+npm ci
+npx prisma generate
+npm run db:migrate
+npm run db:seed
 ```
 
-> ⚠️ **`npm run db:seed` 是破坏性操作**：`prisma/seed.ts:139` 先对 30 张业务表执行
-> `TRUNCATE ... RESTART IDENTITY CASCADE`，再重灌演示数据——**不是增量，是清空**。
-> 它打的是 `LICENSE_DB_URL` 指向的库，而这个变量的默认值就是本地 `licensing` 库。
-> 如果这台机器上跑着连同一库的服务实例，灌种子会把这些实例的数据一起清掉
-> （症状之一：`signing_keys` 变成新生成的 kid，服务读不到对应私钥，`/health/ready` 返 503
-> `signing_key_unreadable`）。跑之前务必显式指定一个**专用库**，例如：
->
-> ```bash
-> LICENSE_DB_URL="postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing_scratch?schema=public" \
->   npm run db:seed
-> ```
->
-> 集成测试与 e2e 同理，别对着有数据的库跑。
-
-> **`npx prisma generate` 不能省。** `src/generated/prisma/` 是生成物，已写进 `.gitignore`，
-> 仓库里没有它。缺这一步时 `npm run typecheck` 会报一片「找不到模块 `@/generated/prisma`」，
-> `tests/unit/` 里引到 Prisma 类型的用例也会失败——看起来像代码坏了，实际只是没生成。
-> 本项目刻意没挂 `postinstall` 自动跑（避免 CI 上重复生成），必须显式执行。
-
-> **数据库连接串**：本项目用自有变量 `LICENSE_DB_URL`（默认值已指向上面的本地容器），
-> 刻意不使用通用的 `DATABASE_URL`——本机存在其它项目的 `.env`，用通用名会被污染成
-> 别处的数据库地址。要改地址就设 `LICENSE_DB_URL`。
-
-> **构建期替身（阶段 0.5 修复，2026-11）**：`ssh2` 的 optionalDependency `cpu-features` 带原生 addon
-> `build/Release/cpufeatures.node`，干净 `npm install` / `npm ci` 会把它装上并编译成功；Turbopack 打包
-> `ssh2`（SFTP 备份适配器 → `src/instrumentation.ts`）时无法把原生 addon 放进 ESM chunk，报
-> `non-ecmascript placeable asset`，**build 失败**。
-> 修法：`next.config.ts` 的 `turbopack.resolveAlias` 把 `cpu-features` 指向构建期替身
-> [`src/lib/shims/cpu-features-noop.cjs`](src/lib/shims/cpu-features-noop.cjs)（一个返回 `undefined` 的函数）。
-> `ssh2` 的调用点是 `try { require('cpu-features')() } catch {}`，替身等价于「该可选包不存在」，
-> 加密实现回退到纯 JS —— 与不装该包时行为一致，SFTP 功能不受影响
-> （已用真实 SFTP 服务器验证：主机指纹 + 建目录 + 上传 + 下载比对 + 删除五步全 PASS）。
-> `serverExternalPackages` 与 `--omit=optional` 实测无效（后者会连带移除 `pg-cloudflare`），不要回头再试。
-> 复现记录与修复前后对比见 [`docs/test-report.md`](docs/test-report.md) 第 1.1 节。
-
-> **正式部署不要灌演示数据**：用干净首启——只建组织、一个真实管理员、签名密钥与
-> 产品/套餐骨架，演示账号/客户/授权/激活一律不建：
->
-> ```bash
-> SEED_MODE=core SEED_CORE_ADMIN_EMAIL=<管理员邮箱> SEED_CORE_ADMIN_PASSWORD=<强口令> npm run db:seed
-> ```
->
-> 校验规则与可选变量见 [`docs/DEPLOY-v15.md`](docs/DEPLOY-v15.md) §4.2「干净首启」。
+每次干净安装都需要执行 `npx prisma generate`，类型检查与部分单测依赖它生成的 `src/generated/prisma/`。构建时 Turbopack 将 `ssh2` 的可选原生模块 `cpu-features` 映射到 JS 替身，避免打包原生插件失败。[构建配置](next.config.ts) · [模块替身](src/lib/shims/cpu-features-noop.cjs)
 
 ### 1.3 起服务
 
@@ -90,39 +55,48 @@ npm run dev            # http://localhost:3000
 
 | 账号 | 角色 | 密码 | 能做什么 |
 | --- | --- | --- | --- |
-| `owner@xinglan.dev` | owner | `License#2026` | 全部权限 |
-| `ops@xinglan.dev` | operator | `License#2026` | 签发/续费/暂停/解绑，不能改产品与组织 |
-| `audit@xinglan.dev` | viewer | `License#2026` | 只读（用于验证权限门控） |
+| `owner@example.invalid` | owner | `DEMO_ONLY_NotForProd_2026` | 全部权限 |
+| `ops@xinglan.dev` | operator | `DEMO_ONLY_NotForProd_2026` | 签发/续费/暂停/解绑，不能改产品与组织 |
+| `audit@xinglan.dev` | viewer | `DEMO_ONLY_NotForProd_2026` | 只读（用于验证权限门控） |
 
 组织：星岚软件（时区 `Asia/Shanghai`）。
-（本节账号只存在于全量演示种子；`SEED_MODE=core` 干净首启不建这三个账号，管理员以 `SEED_CORE_ADMIN_EMAIL` 为准。）
 
-### 1.5 跑测试
+### 1.5 测试与隔离恢复演练
+
+主应用和安装器分别运行单测，用例数及通过情况以各命令输出为准。
 
 ```bash
-npm run typecheck                              # tsc --noEmit
-npm run test                                   # 269 个单元测试（23 个文件）
-npm run test:installer                         # 108 个安装器单元测试（包内自跑，6 个文件）
-npx vitest run -c vitest.integration.config.ts # 24 个集成测试（需 dev/prod 服务 + 种子数据）
-npm run e2e                                    # 16 个端到端（自带 next start -p 3001）
-
-# 六语言 SDK 示例联调（Python / Node / PHP / Go / Java / C#，见 sdk-examples/README.md）
-LICENSE_KEY=<授权码> LICENSE_PRODUCT_ID=<产品 UUID> node sdk-examples/verify.mjs
+npm run typecheck
+npm run test
+npm run test:installer
+npm run lint:openapi
+npm run build
+npx playwright test --list
 ```
 
-> 上面四个数量都是**实跑值**，口径与复现命令：
-> 单元 `npx vitest run` → `Test Files 23 passed (23) / Tests 269 passed (269)`；
-> 集成 `npx vitest run -c vitest.integration.config.ts` → `Tests 24 passed (24)`（先 `npm run db:seed`，
-> 脏库会让并发那条偶发失败）；端到端 `npx playwright test --list` → `Total: 16 tests in 7 files`。
-> 端到端 16 条里有 2 条（`tests/e2e/05-backups.spec.ts` 的「被策略引用的目标不允许直接删除」与
-> 「立即备份 → 完整性校验 → 隔离恢复演练」）依赖库里已存在备份目标/策略，而 `prisma/seed.ts`
-> 不建备份数据，纯净种子下必然失败——见 [`docs/test-report.md`](docs/test-report.md) 第 4 节。
+集成和端到端用例都会写入数据。为每套测试准备可清空的数据库和独立目录，按第 1.2 节初始化，并让对应的服务进程使用同一组设置。下面的本地示例让两个测试套件分别使用 3000 和 3001 端口。
+
+- 集成测试连接 3000 端口上已启动的测试实例。运行 `TEST_BASE_URL=http://127.0.0.1:3000 npx vitest run -c vitest.integration.config.ts`。
+- Playwright 首次使用前运行 `npx playwright install chromium`。本地可在 3001 启动专用开发实例，另开终端运行 `E2E_BASE_URL=http://127.0.0.1:3001 npm run e2e`。测试配置默认尝试复用 3001 端口的服务，端口空闲时启动 `next start -p 3001`，此时需先构建并配置独立沙箱环境。[Playwright 配置](playwright.config.ts)
+- 备份用例会创建本次专用的本地存储目标和策略，结束后删除两项配置。恢复演练默认在 `BACKUP_PG_CONTAINER` 指定的 PostgreSQL 容器里执行，默认容器名为 `licensing-pg`。演练会新建临时库，实际恢复后核对表数、授权行数和关键列，最后清理临时库。[备份用例](tests/e2e/05-backups.spec.ts)
+
+使用本机 PostgreSQL 时，将 `LICENSE_DB_URL` 指向专用回环库（`127.0.0.1`、`localhost` 或 `[::1]`）。本机演练仅适用于 `development` 或 `sandbox`。测试角色需要建库权限，服务进程的 `PATH` 中需要可用的 `pg_dump`、`createdb`、`pg_restore`、`psql` 和 `dropdb`。服务与 Playwright 进程均显式开启 `BACKUP_LOCAL_RESTORE=true`。
+
+```bash
+# 终端一，在已配置独立测试库的环境运行
+BACKUP_LOCAL_RESTORE=true npm run dev -- -H 127.0.0.1 -p 3001
+
+# 终端二，等待上面的服务就绪后运行
+BACKUP_LOCAL_RESTORE=true E2E_BASE_URL=http://127.0.0.1:3001 npm run e2e
+```
+
+六语言 SDK 示例的构建和联调参数见 [SDK 示例说明](sdk-examples/README.md)。
 
 ---
 
 ## 2. 技术基线
 
-实现遵循 `licensing_saas_technical_spec_v1.2.md`，几个容易做错、本项目明确实现对的点：
+授权生命周期与接口约定对应的实现位置如下。
 
 | 规格 | 要求 | 落实位置 |
 | --- | --- | --- |
@@ -179,28 +153,29 @@ LICENSE_KEY=<授权码> LICENSE_PRODUCT_ID=<产品 UUID> node sdk-examples/verif
    └─ /app/settings/profile          个人设置（资料/改密/MFA）
 ```
 
-共 48 个页面路由、71 个 API 路由、79 个 route handler（含开发者文档与运维端点），
-其中备份与灾备占 12 个管理路由、公开协议里含 4 个 v1.5 新增端点
-（`GET /v1/activations/{id}`、`POST /v1/server/licenses/check`、`POST /v1/offline-grants`、`POST /v1/oauth/token`）。
+`src/app` 下有 48 个 `page.tsx`，其中管理后台 26 页、公开开发者文档 17 页、认证 3 页，另有根入口和 `/openapi`。开发者文档入口为 `/developers`，在线契约浏览为 `/developers/openapi`。
 
-统计口径（2026-11 实测，命令可直接复跑）：
+按 `route.ts` 文件计数，主应用共 80 个路由处理文件。同一文件中的多个 HTTP 方法合计为一个路由。
 
-| 数字 | 口径 | 命令 |
-| --- | --- | --- |
-| 48 个页面 | 全部 `page.tsx`：后台 `app/` 26 + 开发者文档 `developers/` 17 + 认证 `(auth)/` 3 + 根重定向 1 + `/openapi` 1（安装器的 `/install` 已随阶段 3 移出） | `find src/app -name 'page.tsx' \| wc -l` |
-| 71 个 API 路由 | `src/app/api/` 下全部 `route.ts`：`api/v1/admin` 55 + `api/v1/auth` 5 + `api/v1` 公开 11（`api/install` 4 个已移出） | `find src/app/api -name 'route.ts' \| wc -l` |
-| 79 个 route handler | 上面 71 + `developers/` 5 个静态文档 route + `/health/live`、`/health/ready`、`/metrics` 3 个 | `find src/app -name 'route.ts' \| wc -l` |
-| 12 个备份路由 | `src/app/api/v1/admin/backups/**` | `find src/app/api/v1/admin/backups -name 'route.ts' \| wc -l` |
+| 范围 | 数量 | 内容 |
+| --- | ---: | --- |
+| `src/app/api/v1` | 71 | 管理 55 个（含备份与灾备 12 个）、认证 5 个、公开协议与状态 11 个 |
+| `src/app/developers` | 6 | 5 个机器可读文档和 1 个页面浏览量上报接口 |
+| `src/app/health`、`src/app/metrics` | 3 | 存活、就绪及 Prometheus 指标 |
 
-> 注 1：`/openapi` 是 v1.5 后加的页面（在线契约浏览），早期那一版页面口径只算了
-> 「后台 26 + 开发者 16 + 认证 3 + 根 1」，既漏掉它，也漏掉 `developers/` 后续新增的
-> `/developers/openapi` 一页，所以对不上。
->
-> 注 2（阶段 3）：安装器的 `/install` 页与 `/api/install/*` 四个路由已整体移到
-> `packages/universal-installer/`，不再计入本仓库授权系统的页面与路由口径，
-> 构建产物里也不会出现这两组路由。
+可在项目根目录复核文件计数。独立安装器的页面和接口位于 `packages/universal-installer`，单独统计。
+
+```bash
+rg --files src/app -g 'page.tsx' | wc -l
+rg --files src/app/api/v1 -g 'route.ts' | wc -l
+rg --files src/app -g 'route.ts' | wc -l
+```
 
 ### 3.1 部署形态
+
+从 GitHub 在全新 Linux 服务器上部署并首次创建生产管理员，按[部署教程](docs/DEPLOYMENT-TUTORIAL.md)操作。教程覆盖全新 systemd 部署、管理员首次登录、验收与后续升级。上线已有数据的实例时先阅读[服务器恢复手册](docs/SERVER-RESTORE.md)与[部署参考手册](docs/DEPLOY-v15.md)，保留原环境文件、数据库和签名私钥。
+
+根目录的 docker-compose.yml 提供独立 Compose 部署路线。初始管理员由一次性 core seed 创建，首次管理员邮箱和口令应通过命令行临时输入，不要放进仓库或环境文件。npm run db:seed 默认是**全量演示种子**，会清空业务表，不能用于生产已有数据库。
 
 | 实例 | 监听 | `DEPLOYMENT_ENV` | 数据库 | 签名密钥 | 用途 |
 | --- | --- | --- | --- | --- | --- |
@@ -208,7 +183,7 @@ LICENSE_KEY=<授权码> LICENSE_PRODUCT_ID=<产品 UUID> node sdk-examples/verif
 | `licensing-saas-sandbox` | `127.0.0.1:3101` | `sandbox` | `licensing_sandbox` | `.keys-sandbox` | 接入联调 |
 
 生产环境变量在 `/etc/licensing-saas/production.env`（0600，systemd `EnvironmentFile` 注入，
-优先于项目 `.env`）；模板见 [`.env.example`](.env.example)。两个实例共用同一份构建产物，
+优先于项目 `.env`）；模板见 [server.env.template](server.env.template)。两个实例共用同一份构建产物，
 隔离靠数据库、密钥目录、限流前缀与凭证的 `environment` 字段，不靠部署到不同机器。
 
 ### 3.2 授权详情页的 6 个 Tab
@@ -231,12 +206,12 @@ LICENSE_KEY=<授权码> LICENSE_PRODUCT_ID=<产品 UUID> node sdk-examples/verif
 ### 4.2 客户端侧（公开 API）
 
 ```
-POST /v1/activation-challenges   拿挑战（含 canonical_message）
+POST /api/v1/activation-challenges   拿挑战（含 canonical_message）
 → 本地用 Ed25519 私钥签名
-→ POST /v1/activations           带 x-client-id + Idempotency-Key
-→ POST /v1/activations/heartbeat 定期心跳（返回新 token，旧的立即失效）
-→ GET  /v1/activations/[id]/entitlements  读功能开关
-→ POST /v1/activations/deactivate         解绑
+→ POST /api/v1/activations           带 x-client-id + Idempotency-Key
+→ POST /api/v1/activations/heartbeat 定期心跳，保存新返回的 refresh_token
+→ GET  /api/v1/activations/[id]/entitlements  读功能开关
+→ POST /api/v1/activations/deactivate         带 Idempotency-Key 解绑
 ```
 
 在后台 `/app/developer/api` 页可直接点「连通性自检」，用真实凭证发一次挑战请求并看到响应。
@@ -250,13 +225,14 @@ src/
 ├─ app/
 │  ├─ (auth)/                 登录、忘记密码、重置密码
 │  ├─ app/                    后台（layout 为 AppShell）
-│  └─ api/v1/                 71 个 route handler（安装器那 4 个已随阶段 3 移出，不计入）
+│  ├─ developers/             公开文档、机器可读契约与浏览量上报
+│  └─ api/v1/                 71 个 API 路由
 │     ├─ auth/                登录、登出、会话、找回/重置密码
 │     ├─ admin/               管理接口（全部 withAdmin + RBAC）
 │     └─ (根)                 公开客户端接口
 ├─ components/
-│  ├─ app/                    16 个通用组件（Shell/表格/筛选/反馈/徽章/图表…）
-│  ├─ ui/                     29 个 shadcn/ui 基础控件
+│  ├─ app/                    通用组件（Shell/表格/筛选/反馈/徽章/图表…）
+│  ├─ ui/                     shadcn/ui 基础控件
 │  ├─ catalog/                产品、客户、套餐、功能的表单弹窗
 │  ├─ developer/              凭证与 Webhook 弹窗
 │  ├─ licensing/              签发抽屉、授权操作、功能覆盖编辑器、激活操作
@@ -267,7 +243,7 @@ src/
 │  ├─ auth/                   密码、TOTP、会话、CSRF、密钥封装
 │  ├─ http/                   响应封装、错误码、限流、公共 API 中间件
 │  ├─ services/               业务事务（签发、续费、激活…）
-│  │  ├─ client/                 前端 fetch 封装、useResource、会话上下文
+│  ├─ client/                 前端 fetch 封装、useResource、会话上下文
 │  ├─ developers/             文档中心导航、llms.txt 生成器（由契约派生）
 │  └─ config.ts               LICENSE_DB_URL / SESSION_SECRET / 签名密钥目录
 ├─ generated/prisma/          Prisma Client（生成物，勿手改）
@@ -279,10 +255,9 @@ packages/universal-installer/ 通用安装器（阶段 3 拆出：自带 README/
                               不反向 import 授权系统业务模块，只经 host/ 四个耦合文件）
 sdk-examples/                 六语言可运行示例 + verify.mjs（Preview，非已发布 SDK）
 tests/
-├─ unit/                      269 个纯函数与契约测试（23 个文件；安装器另有 108 条在
-│                             packages/universal-installer/tests，用 `npm run test:installer` 跑）
-├─ integration/               24 个真实 HTTP + DB 测试（12 业务链路 + 12 越权/SSRF 安全回归）
-└─ e2e/                       16 个 Playwright 用例（7 个文件，含 setup）
+├─ unit/                      主应用单元与契约测试
+├─ integration/               HTTP 和数据库集成测试
+└─ e2e/                       Playwright 端到端用例与登录准备
 docs/                         交付文档（见下）
 ```
 
@@ -294,19 +269,18 @@ docs/                         交付文档（见下）
 
 | 文件 | 内容 |
 | --- | --- |
-| [`docs/api.md`](docs/api.md) | 统一响应与错误码表、全部 route handler、公开 API 流程、列表分页（含游标）、页面↔接口清单 |
+| [`docs/api.md`](docs/api.md) | 统一响应与错误码、管理和公开接口、列表分页、页面与接口对应关系 |
 | [`docs/design-system.md`](docs/design-system.md) | 设计 Token、组件规范、按钮七状态、响应式断点、禁用清单 |
 | [`docs/ai-integration-prompt.md`](docs/ai-integration-prompt.md) | 给 AI 编程工具的接入提示词（禁止事项、值分级、自检清单） |
 | [`sdk-examples/README.md`](sdk-examples/README.md) | 六语言示例、错误映射表、各平台踩坑（全部 Preview，非已发布 SDK） |
-| [`public/openapi/openapi-v1.yaml`](public/openapi/openapi-v1.yaml) | 对外契约（OpenAPI 3.1），与 `src/app/api/v1` 逐条核对 |
+| [`public/openapi/openapi-v1.yaml`](public/openapi/openapi-v1.yaml) | OpenAPI 3.1 公开接口契约 |
 
 ### 6.2 运行与运维
 
 | 文件 | 内容 |
 | --- | --- |
-| [`docs/DEPLOYMENT-TUTORIAL.md`](docs/DEPLOYMENT-TUTORIAL.md) | **部署教程（全新部署入口）**：从 GitHub 拉代码到上线的完整步骤——机器初始化、生产 env、一键部署、干净首启、反代与 HTTPS、上线验收清单 |
-| [`docs/DEPLOY-v15.md`](docs/DEPLOY-v15.md) | 部署参考手册：迁移/恢复 dump 路线、参数深挖、沙箱双实例与完整排障表 |
-| [`docs/v15-runbook.md`](docs/v15-runbook.md) | 部署形态、日常命令、发布、备份恢复、私钥离线备份、沙箱重建、回滚、常见故障 |
+| [服务器恢复手册](docs/SERVER-RESTORE.md) | 备份准备、数据库恢复、配置注入、核验与回滚 |
+| [部署教程](docs/DEPLOYMENT-TUTORIAL.md) | GitHub 全新部署、管理员首启、运营验收与升级 |
 | [`docs/operations.md`](docs/operations.md) | 发布管理、容量与成本、事件响应（含密钥泄漏处置与客户通告模板）、状态页、日常任务 |
 | [`docs/observability.md`](docs/observability.md) | `/health/live`·`/health/ready`·`/metrics`、指标清单、日志前缀、告警分级、排障路径 |
 | [`SECURITY.md`](SECURITY.md) | 漏洞报告流程、支持范围、设计上的安全边界、部署侧必做项 |
@@ -318,11 +292,8 @@ docs/                         交付文档（见下）
 | --- | --- |
 | [`CHANGELOG.md`](CHANGELOG.md) | v1.5.0 的完整变更记录与已知限制 |
 | [`docs/v15-audit.md`](docs/v15-audit.md) | v1.5 规格包逐条审计与 P0/P1/P2 落地状态（审计阶段快照） |
-| [`docs/v15-delivery.md`](docs/v15-delivery.md) | P0/P1 完成表（含实现位置与证据）、未完成项、本轮修的 5 个真缺陷、验证命令 |
-| [`docs/test-report.md`](docs/test-report.md) | 测试结果、15.10 十二条验收、15.11 交付清单、未覆盖项 |
-| [`docs/handoff.md`](docs/handoff.md) | 已完成/待办、快速恢复、踩坑清单 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 已完成/待办、快速恢复、踩坑清单 |
 | [`docs/vibehub-terminology.md`](docs/vibehub-terminology.md) | VibeHub 安装记录、20+ 术语对照（带真实内链）、术语如何改变实现 |
-| `docs/shots/` | 页面截图（31 张，虚构种子数据） |
 
 ---
 
@@ -336,7 +307,7 @@ docs/                         交付文档（见下）
 - 签名私钥落盘 `.keys-prod/<kid>.pem`（生产）/ `.keys-sandbox/`（沙箱），权限 `0600`，不进 Git，
   接口只暴露公钥指纹，私钥无下载路径；
 - 会话 Cookie `HttpOnly` + `SameSite=Lax`，`Secure` 按 `APP_BASE_URL` 的协议自动开启；
-- 所有写操作要求 CSRF 双提交令牌；
+- 管理端会话写操作要求 CSRF 双提交令牌；
 - 每个管理写操作都写 `audit_logs`（含前后值 diff，敏感字段脱敏）；
 - Webhook 出站强制 SSRF 校验（私网/链路本地/云元数据/CGNAT/IPv6 ULA 全拒，DNS 解析后逐 IP 复核）；
 - **生产启动闸门（阶段 1 收紧）**：判定只看 `NODE_ENV`——生产构建只要 `bootSafetyIssues()` 非空就
@@ -351,11 +322,10 @@ docs/                         交付文档（见下）
   `Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy`（关 camera/microphone/geolocation）
   与 `Content-Security-Policy-Report-Only`（先只报告不拦截，避免 Next 内联脚本被打挂；
   转正式头的步骤写在 `next.config.ts` 的注释里）。
-  注意反向代理：`docs/DEPLOY-v15.md` 的 nginx 片段也加了 `X-Frame-Options SAMEORIGIN`，
-  上生产时删掉 nginx 那条，只留应用层，否则同一响应里出现两个 `X-Frame-Options`。
+  反向代理应避免重复设置 `X-Frame-Options`。
 - **生产防呆护栏（阶段 2）**：`prisma/seed.ts` 在**连库之前**判断身份——`NODE_ENV=production` 或
   `DEPLOYMENT_ENV=production` 时默认拒绝执行（退出码 1），只有显式 `ALLOW_DEMO_SEED=true` 才放行，
-  且放行前打 ⚠️ 横幅（它会 TRUNCATE 30 张表）。`DEPLOYMENT_ENV=production` 启动时还会查 `users` 表，
+  且放行前打 ⚠️ 横幅（脚本会清空业务数据）。`DEPLOYMENT_ENV=production` 启动时还会查 `users` 表，
   发现 `*@xinglan.dev` 或种子 displayName 的账号就并入启动闸门拦下（阶段 1 规则 → 退出码 1）；
   查库失败（全新实例还没建表）只降级为警告，不拦启动。单测在 `tests/unit/seed-guard.test.ts`、
   `tests/unit/demo-accounts.test.ts`。
@@ -377,20 +347,4 @@ docs/                         交付文档（见下）
   400 `INSECURE_HTTP_NOT_CONFIRMED`，执行期直接跳过该目标并把作业降级为 `degraded`（不会静默明文发送）。
   回环（`localhost` / `127.0.0.0/8` / `::1`）与 `https` / `sftp` / `local` 不受影响，非生产环境行为不变。
   放行过的目标写 `audit_logs.action = backup.target_insecure_accepted`，备份设置页显示红色「明文传输」徽章。
-  上线前用 `docs/v15-runbook.md` §4.1.1 的 SQL 确认现网没有漏网的明文目标。
-- **越权与 SSRF 回归（阶段 5）**：集成测试新增 12 条安全回归并全过：跨租户读写一律 404 且对方数据不变、
-  viewer 13 个写操作全 403、出站 URL 逐项拒绝（云元数据/私网/CGNAT/链路本地/ULA/`[::1]`/内嵌凭证/
-  非 https/302 跳内网不跟随）、备份路径穿越 6/6 拒绝。回归顺带修掉四个真缺陷：备份目标此前无出站 URL
-  校验、`root_path`/`remote_prefix` 可穿越、开发出站策略放行 `[::1]` 字面量、备份作业重试接口泄漏
-  跨租户存在性（已统一 404）；另补 Webhook 详情 `GET /admin/webhooks/[id]`（组织内）。
-- **安全告警（阶段 6）**：两类事件经统一告警通道（`src/lib/services/alerts.ts`）落 `audit_logs` +
-  结构化日志 + 可选 Webhook（`ALERT_WEBHOOK_URL`，回退 `BACKUP_ALERT_WEBHOOK_URL`），30 分钟去重：
-  `auth.login_bruteforce`（同 IP 10 分钟 ≥10 次登录失败，或同邮箱 10 分钟内 ≥3 个 IP 分布式失败；
-  401 与 429 都计数，否则登录限流的上限会让阈值永远够不着）与 `authz.probing`（同账号/IP 10 分钟
-  ≥20 次管理 API 403 或跨租户 404）。只读查询 `GET /api/v1/admin/security-alerts`（`audit:read`），
-  系统设置页有「最近安全告警」列表；阈值集中在 `SECURITY_ALERT_THRESHOLDS`，计数复用 `rate_limit_buckets`。
-- **CI 门禁与供应链（阶段 7）**：ESLint 0 errors / 50 warnings——其中两条 react-hooks 规则的 44 项
-  历史债降为 warn 并逐项登记在 `ESLINT_DEBT.md`，不许新增；CI 的 lint 已去掉 `continue-on-error`
-  成为真门禁（探针实测能拦下违规）。独立供应链 job 只拦生产依赖的 critical 漏洞
-  （`npm run audit:prod`），dependabot 每周一滚动（小版本合并、major 单独打标）；处置时限
-  （critical 48 小时 / high 一周）与例外登记格式见 `docs/operations.md`、`docs/security-exceptions.md`。
+  上线前核对备份设置页的目标协议和最近一次实际投递状态。

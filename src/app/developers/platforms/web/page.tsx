@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "网站后端" };
+export const metadata: Metadata = {
+  title: "网站后端接入软件授权与权限查询",
+  description: "了解网站后端如何使用 private_key_jwt 查询用户授权、保管签名密钥并判断用户可用的功能。",
+};
 
 export default function WebPage() {
   return (

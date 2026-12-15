@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -8,7 +8,6 @@ import {
   Boxes,
   Fingerprint,
   KeyRound,
-  Loader2,
   Package,
   Pencil,
   Plus,
@@ -16,24 +15,12 @@ import {
   SlidersHorizontal,
   Ticket,
 } from "lucide-react";
-import { toast } from "sonner";
 import { PageHeader, InfoGrid, Section } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { FeatureFormDialog, defaultValueToText } from "@/components/catalog/feature-dialogs";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { DetailSkeleton, EmptyState, ErrorState } from "@/components/app/feedback";
-import { FormError, FormField } from "@/components/app/form-field";
 import { ToneBadge, type Tone } from "@/components/app/status-badge";
 import { StatusBars } from "@/components/app/charts";
 import {
@@ -44,7 +31,6 @@ import {
 } from "@/components/catalog/product-dialogs";
 import { useResource } from "@/lib/client/use-resource";
 import { useSession } from "@/lib/client/session-context";
-import { apiRequest, ClientApiError, errorMessage } from "@/lib/client/api";
 import { durationLabel, formatDateTime, formatNumber } from "@/lib/format";
 
 const STATUS_TONE: Record<string, Tone> = { active: "success", disabled: "warning", archived: "neutral" };
@@ -112,165 +98,6 @@ interface ProductDetailResponse {
     /** 接口返回的是「状态 → 数量」的对象，不是数组，aggregation 在服务端已完成。 */
     licenseByStatus: Record<string, number>;
   };
-}
-
-function defaultValueToText(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value;
-  return JSON.stringify(value);
-}
-
-function parseDefaultValue(raw: string, valueType: string): unknown {
-  const text = raw.trim();
-  if (valueType === "boolean") return text === "true";
-  if (valueType === "number") return Number(text || "0");
-  if (valueType === "json") {
-    try {
-      return JSON.parse(text || "null");
-    } catch {
-      throw new Error("默认值不是合法 JSON");
-    }
-  }
-  return text;
-}
-
-function CreateFeatureDialog({
-  open,
-  onOpenChange,
-  productId,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  productId: string;
-  onCreated: () => void;
-}) {
-  const [code, setCode] = useState("");
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [valueType, setValueType] = useState("boolean");
-  const [defaultValue, setDefaultValue] = useState("true");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (open) return;
-    setCode("");
-    setName("");
-    setDescription("");
-    setValueType("boolean");
-    setDefaultValue("true");
-    setError(null);
-    setFieldErrors({});
-  }, [open]);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSubmitting(true);
-    setError(null);
-    setFieldErrors({});
-    try {
-      await apiRequest(`/api/v1/admin/products/${productId}/features`, {
-        method: "POST",
-        body: {
-          code: code.trim(),
-          name: name.trim(),
-          description: description.trim() || undefined,
-          valueType,
-          defaultValue: parseDefaultValue(defaultValue, valueType),
-        },
-      });
-      toast.success("功能权限已添加", { description: `${name} 现在可以加入套餐默认值。` });
-      onCreated();
-      onOpenChange(false);
-    } catch (err) {
-      if (err instanceof ClientApiError) setFieldErrors(err.fieldErrors);
-      setError(errorMessage(err));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
-        <DialogHeader>
-          <DialogTitle>添加功能权限</DialogTitle>
-          <DialogDescription>
-            功能编码是客户端读取权限的键名，签发后不可改名；修改名称不会影响已签发授权的取值。
-          </DialogDescription>
-        </DialogHeader>
-        <form id="create-feature-form" className="space-y-3" onSubmit={submit}>
-          <FormError message={error} />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="功能编码" htmlFor="feature-code" required error={fieldErrors.code ?? null} hint="小写字母、数字、_ 与 .">
-              <Input
-                id="feature-code"
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                placeholder="advanced_settings"
-                className="font-mono text-xs"
-                required
-              />
-            </FormField>
-            <FormField label="功能名称" htmlFor="feature-name" required error={fieldErrors.name ?? null}>
-              <Input id="feature-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="高级设置" required />
-            </FormField>
-          </div>
-          <FormField label="说明" htmlFor="feature-description">
-            <Textarea
-              id="feature-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              rows={2}
-              placeholder="给运营看的解释，会出现在套餐与授权详情里。"
-            />
-          </FormField>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="取值类型" required>
-              <Select
-                value={valueType}
-                onValueChange={(value) => {
-                  setValueType(value);
-                  setDefaultValue(value === "boolean" ? "true" : value === "number" ? "0" : value === "json" ? "{}" : "");
-                }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.entries(VALUE_TYPE_LABEL).map(([value, label]) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FormField>
-            <FormField label="默认值" htmlFor="feature-default" required error={fieldErrors.defaultValue ?? null}>
-              <Input
-                id="feature-default"
-                value={defaultValue}
-                onChange={(event) => setDefaultValue(event.target.value)}
-                className="font-mono text-xs"
-                required
-              />
-            </FormField>
-          </div>
-        </form>
-        <DialogFooter>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={submitting}>
-            取消
-          </Button>
-          <Button type="submit" form="create-feature-form" size="sm" disabled={submitting}>
-            {submitting ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            添加功能
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 function ProductDetailInner() {
@@ -649,12 +476,19 @@ function ProductDetailInner() {
 
       {canWrite ? (
         <>
-          <EditProductDialog open={editOpen} onOpenChange={setEditOpen} product={product} onSaved={refresh} />
-          <CreateFeatureDialog
+          <EditProductDialog
+            key={editOpen ? product.id : "product-closed"}
+            open={editOpen}
+            onOpenChange={setEditOpen}
+            product={product}
+            onSaved={refresh}
+          />
+          <FeatureFormDialog
+            key={featureOpen ? "feature-" + product.id : "feature-closed"}
             open={featureOpen}
             onOpenChange={setFeatureOpen}
-            productId={product.id}
-            onCreated={refresh}
+            fixedProductId={product.id}
+            onSaved={refresh}
           />
         </>
       ) : null}

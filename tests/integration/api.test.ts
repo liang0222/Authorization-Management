@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   BASE,
+  adminFetch,
   adminJson,
   desktopContext,
   issueLicense,
@@ -10,12 +11,14 @@ import {
   publicJson,
 } from "./support";
 
+const ownerSession = () => login("owner@example.invalid", "DEMO_ONLY_NotForProd_2026");
+
 describe("认证与 CSRF", () => {
   it("错误密码返回 401 且不泄露账号是否存在", async () => {
     const wrong = await fetch(`${BASE}/api/v1/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "owner@xinglan.dev", password: "wrong-password" }),
+      body: JSON.stringify({ email: "owner@example.invalid", password: "wrong-password" }),
     });
     expect(wrong.status).toBe(401);
     const body = await wrong.json();
@@ -38,7 +41,7 @@ describe("认证与 CSRF", () => {
   });
 
   it("写操作缺少 CSRF 头返回 403", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const response = await fetch(`${BASE}/api/v1/admin/licenses`, {
       method: "POST",
       headers: { cookie: `${session.cookie}; lic_csrf=${session.csrf}`, "content-type": "application/json" },
@@ -51,7 +54,7 @@ describe("认证与 CSRF", () => {
 
 describe("授权生命周期", () => {
   it("签发 → 暂停 → 恢复 → 撤销；终态不可恢复也不可续费", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context);
     expect(issued.licenseKey).toMatch(/^[0-9A-HJKMNP-TV-Z]{6}(-[0-9A-HJKMNP-TV-Z]{6}){4}$/);
@@ -100,7 +103,7 @@ describe("授权生命周期", () => {
   });
 
   it("续费从原到期时间顺延（未到期）", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     // 固定起算，立即生效，避免依赖首次激活
     const startsAt = new Date(Date.now() - 60_000).toISOString();
@@ -124,7 +127,7 @@ describe("授权生命周期", () => {
   });
 
   it("只读角色不能签发授权（RBAC 服务端校验）", async () => {
-    const viewer = await login("audit@xinglan.dev", "License#2026");
+    const viewer = await login("audit@xinglan.dev", "DEMO_ONLY_NotForProd_2026");
     const context = await desktopContext(viewer);
     const result = await adminJson(viewer, "/api/v1/admin/licenses", {
       method: "POST",
@@ -141,7 +144,7 @@ describe("授权生命周期", () => {
   });
 
   it("永久授权拒绝普通期限续费", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const started = new Date(Date.now() - 60_000).toISOString();
     const issued = await issueLicense(session, context, {
@@ -160,7 +163,7 @@ describe("授权生命周期", () => {
 
 describe("公开客户端激活链路", () => {
   it("挑战 → 签名激活 → 心跳轮换 → 权限 → 解绑；旧令牌失效", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context, { maxDevices: 1, maxActivationCount: 3 });
 
@@ -220,7 +223,7 @@ describe("公开客户端激活链路", () => {
   });
 
   it("幂等键：同体重放返回首次结果，不同体返回 409", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context, { maxDevices: 2 });
     const prepared = await prepareActivation(issued.licenseKey, "idem");
@@ -248,7 +251,7 @@ describe("公开客户端激活链路", () => {
   });
 
   it("并发激活不会突破 max_devices", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context, { maxDevices: 1, maxActivationCount: 5 });
 
@@ -274,7 +277,7 @@ describe("公开客户端激活链路", () => {
   });
 
   it("暂停授权后心跳立即被拒绝（423）", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context, { maxDevices: 1 });
     const prepared = await prepareActivation(issued.licenseKey, "suspend");
@@ -299,7 +302,7 @@ describe("公开客户端激活链路", () => {
 
 describe("功能权限版本（P1-3）", () => {
   it("管理端改功能覆盖后，客户端心跳能看到版本自增与新值", async () => {
-    const session = await login("owner@xinglan.dev", "License#2026");
+    const session = await ownerSession();
     const context = await desktopContext(session);
     const issued = await issueLicense(session, context, { maxDevices: 1 });
 
@@ -364,7 +367,7 @@ describe("功能权限版本（P1-3）", () => {
     expect(cleared.json.data!.entitlements[code]).toBe(before);
 
     // 越权与非法输入都要被挡住。
-    const viewer = await login("audit@xinglan.dev", "License#2026");
+    const viewer = await login("audit@xinglan.dev", "DEMO_ONLY_NotForProd_2026");
     const denied = await adminJson(viewer, `/api/v1/admin/licenses/${issued.id}/features`, {
       method: "PUT",
       body: JSON.stringify({ overrides: [] }),
@@ -384,5 +387,55 @@ describe("功能权限版本（P1-3）", () => {
     });
     expect(unknown.status).toBe(422);
     expect(unknown.json.code).toBe("FEATURE_NOT_FOUND");
+  });
+});
+
+describe("管理端汇总与导出", () => {
+  it("按产品筛选用量，按日统计与汇总一致", async () => {
+    const session = await ownerSession();
+    const { productId } = await desktopContext(session);
+    const usage = await adminJson<{
+      overview: { totalRequests: number; successCount: number };
+      daily: Array<{ date: string; total: number; succeeded: number }>;
+      products: Array<{ productId: string; count: number }>;
+    }>(session, `/api/v1/admin/usage?days=7&productId=${productId}`);
+    expect(usage.status).toBe(200);
+    const { daily, overview, products } = usage.json.data!;
+    expect(daily).toHaveLength(7);
+    expect(new Set(daily.map((day) => day.date)).size).toBe(7);
+    expect(overview.totalRequests).toBeGreaterThan(0);
+    expect(overview.totalRequests).toBe(daily.reduce((sum, day) => sum + day.total, 0));
+    expect(overview.successCount).toBe(daily.reduce((sum, day) => sum + day.succeeded, 0));
+    expect(products).toMatchObject([{ productId, count: overview.totalRequests }]);
+  });
+
+  it("仪表盘授权和活跃设备总数与全组织列表一致", async () => {
+    const session = await ownerSession();
+    const [dashboard, licenses, devices] = await Promise.all([
+      adminJson<{ kpis: { licensesTotal: number; activeDevices: number } }>(session, "/api/v1/admin/dashboard"),
+      adminJson<{ total: number }>(session, "/api/v1/admin/licenses?pageSize=1"),
+      adminJson<{ total: number }>(session, "/api/v1/admin/devices?status=active&pageSize=1"),
+    ]);
+    expect([dashboard.status, licenses.status, devices.status]).toEqual([200, 200, 200]);
+    expect(dashboard.json.data!.kpis.licensesTotal).toBe(licenses.json.data!.total);
+    expect(dashboard.json.data!.kpis.activeDevices).toBe(devices.json.data!.total);
+  });
+
+  it("授权 CSV 与列表共用产品、状态和创建时间筛选", async () => {
+    const session = await ownerSession();
+    const { productId } = await desktopContext(session);
+    const filter = `productId=${productId}&adminStatus=cancelled`;
+    const list = await adminJson<{ items: Array<{ id: string }> }>(session, `/api/v1/admin/licenses?${filter}`);
+    expect(list.status).toBe(200);
+    const ids = list.json.data!.items.map((item) => item.id);
+    expect(ids.length).toBeGreaterThan(0);
+    const csv = await adminFetch(session, `/api/v1/admin/licenses/export?${filter}`);
+    expect(csv.status).toBe(200);
+    const [header, ...rows] = (await csv.text()).trim().split(/\r?\n/);
+    expect(header).toMatch(/^license_id,/);
+    expect(rows.map((row) => row.split(",")[0])).toEqual(ids);
+    const empty = await adminFetch(session, `/api/v1/admin/licenses/export?${filter}&createdTo=1970-01-01T00:00:00Z`);
+    expect(empty.status).toBe(200);
+    expect((await empty.text()).trim()).toBe(header);
   });
 });

@@ -2,15 +2,16 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Boxes, ExternalLink, Plus, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, sortList, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge, type Tone } from "@/components/app/status-badge";
 import {
@@ -36,23 +37,19 @@ const STATUS_OPTIONS = ["active", "disabled", "archived"] as const;
 
 function ProductsPageInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery(12);
+  const chips = searchChips(q);
   const { hasPermission, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("product:read");
   const canWrite = hasPermission("product:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 12) || 12;
-  const q = params.get("q") ?? "";
   const status = params.get("status") ?? "";
   const productType = params.get("productType") ?? "";
   const sort = params.get("sort") ?? "";
   const order = (params.get("order") ?? "desc") as "asc" | "desc";
 
-  const [search, setSearch] = useState(q);
   const [createOpen, setCreateOpen] = useState(false);
 
   const query = buildQuery({ page, pageSize, q, status, productType, sort, order });
@@ -60,41 +57,18 @@ function ProductsPageInner() {
     canRead ? `/api/v1/admin/products${query}` : null,
   );
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
-
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (status) {
     chips.push({
       label: "状态",
       value: PRODUCT_STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
   if (productType) {
     chips.push({
       label: "类型",
       value: PRODUCT_TYPE_LABEL[productType] ?? productType,
-      onRemove: () => updateParams((next) => next.delete("productType")),
+      onRemove: () => setFilters({ productType: null }),
     });
   }
 
@@ -266,65 +240,27 @@ function ProductsPageInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按产品名称或编码搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={status || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[128px] text-xs" aria-label="按产品状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  {STATUS_OPTIONS.map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {PRODUCT_STATUS_LABEL[option]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="status" label="按产品状态筛选" allLabel="全部状态" width="w-[128px]">
+                {STATUS_OPTIONS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {PRODUCT_STATUS_LABEL[option]}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
 
-              <Select
-                value={productType || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productType");
-                    else next.set("productType", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[140px] text-xs" aria-label="按产品类型筛选">
-                  <SelectValue placeholder="全部类型" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部类型</SelectItem>
-                  {PRODUCT_TYPE_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="productType" label="按产品类型筛选" allLabel="全部类型" width="w-[140px]">
+                {PRODUCT_TYPE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
             </>
           }
         />
@@ -356,13 +292,7 @@ function ProductsPageInner() {
               onRowClick={(row) => router.push(`/app/products/${row.id}`)}
               loading={isLoading || isRefreshing}
               sort={{ key: sort, order }}
-              onSortChange={(key, nextOrder) =>
-                updateParams((params_) => {
-                  params_.set("sort", key);
-                  params_.set("order", nextOrder);
-                  params_.set("page", "1");
-                })
-              }
+              onSortChange={sortList}
               caption="软件产品列表"
               empty={
                 <EmptyState
@@ -388,20 +318,7 @@ function ProductsPageInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}
@@ -409,6 +326,7 @@ function ProductsPageInner() {
 
       {canWrite ? (
         <CreateProductDialog
+          key={String(createOpen)}
           open={createOpen}
           onOpenChange={setCreateOpen}
           onCreated={(id) => router.push(`/app/products/${id}`)}

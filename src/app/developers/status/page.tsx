@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { PublicStatusPanel } from "@/components/developers/status-panel";
 
-export const metadata: Metadata = { title: "服务状态" };
+export const metadata: Metadata = {
+  title: "子铭软件授权 API 服务状态",
+  description: "查看最近 24 小时的授权 API 请求量、成功率和 P95 响应延迟，核对服务可用情况。",
+};
 
 export default function StatusPage() {
   return (

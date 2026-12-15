@@ -1,5 +1,5 @@
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FetchResult, PutResult, StorageAdapter } from "../types";
 import { assertSafeBackupPath } from "../paths";
 
@@ -18,12 +18,13 @@ export class LocalAdapter implements StorageAdapter {
   ) {}
 
   private pathFor(remotePath: string): string {
-    assertSafeBackupPath(this.root, "本地备份根目录");
+    assertSafeBackupPath(this.root.split(sep).join("/"), "本地备份根目录");
     assertSafeBackupPath(remotePath, "本地备份相对路径");
     const root = resolve(this.root);
     const target = resolve(join(root, remotePath));
     // 防目录穿越：remotePath 来自数据库里的作业元数据，仍然不该无条件信任。
-    if (target !== root && !target.startsWith(`${root}/`)) {
+    const child = relative(root, target);
+    if (child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) {
       throw new Error(`非法的备份路径：${remotePath}`);
     }
     return target;

@@ -1,4 +1,6 @@
 import { Client, type ConnectConfig } from "ssh2";
+import { isIP } from "node:net";
+import { isBlockedAddress, safeLookup } from "@/lib/domain/outbound-url";
 import { assertSafeBackupPath, normalizeRelativePrefix } from "../paths";
 import { BackupAdapterError, type FetchResult, type PutResult, type StorageAdapter } from "../types";
 
@@ -30,7 +32,7 @@ export class SftpAdapter implements StorageAdapter {
     this.prefix = normalizeRelativePrefix(options.prefix, "SFTP 根路径");
   }
 
-  private connect(): Promise<Client> {
+  private async connect(): Promise<Client> {
     if (!this.options.hostKey) {
       return Promise.reject(
         new BackupAdapterError("SFTP_HOST_KEY_REQUIRED", "必须提供主机指纹（host key），否则无法保证连的是预期主机"),
@@ -50,6 +52,24 @@ export class SftpAdapter implements StorageAdapter {
       connectConfig.password = this.options.password;
     } else {
       return Promise.reject(new BackupAdapterError("SFTP_NO_CREDENTIAL", "缺少私钥或密码"));
+    }
+
+    // 验证同次 DNS 的所有答案后，把 IP 交给 ssh2，避免底层再次解析造成 rebinding。
+    // SFTP 没有开发回环豁免，字面量同样必须先拦（字面 IP 不会触发 DNS）。
+    const host = this.options.host.replace(/^\[|\]$/g, "");
+    if (isIP(host)) {
+      if (isBlockedAddress(host)) {
+        throw new BackupAdapterError("SFTP_UNSAFE_HOST", "SFTP 主机指向非公网地址（SSRF 防护）");
+      }
+      connectConfig.host = host;
+    } else {
+      connectConfig.host = await new Promise<string>((resolve, reject) => {
+        safeLookup({ allowHttpLoopback: false })(host, {}, (error, address) => {
+          if (error) reject(error);
+          else if (typeof address === "string") resolve(address);
+          else reject(new BackupAdapterError("SFTP_DNS_FAILED", "SFTP DNS 未返回可连接地址"));
+        });
+      });
     }
 
     return new Promise((resolve, reject) => {

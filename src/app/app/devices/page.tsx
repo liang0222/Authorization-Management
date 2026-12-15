@@ -1,22 +1,17 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Laptop, RefreshCw, ShieldAlert, Wifi, X } from "lucide-react";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips, ProductFilter } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, sortList, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ActivationActions } from "@/components/licensing/activation-actions";
 import { ActivationStatusBadge, ToneBadge } from "@/components/app/status-badge";
@@ -38,13 +33,10 @@ import { cn } from "@/lib/utils";
 
 function DevicesPageInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { session, hasPermission } = useSession();
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const platform = params.get("platform") ?? "";
   const status = params.get("status") ?? "";
   const online = params.get("online") === "1";
@@ -52,8 +44,6 @@ function DevicesPageInner() {
   const licenseId = params.get("licenseId") ?? "";
   const sort = params.get("sort");
   const order = (params.get("order") === "asc" ? "asc" : "desc") as "asc" | "desc";
-
-  const [search, setSearch] = useState(q);
 
   const query = buildQuery({
     page,
@@ -77,62 +67,25 @@ function DevicesPageInner() {
   const canViewSensitive =
     hasPermission("activation:read") && (session?.role.code === "owner" || session?.role.code === "admin");
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const goToPage = (nextPage: number) => updateParams((next) => next.set("page", String(nextPage)));
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
-
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => {
-          next.delete("q");
-          next.set("page", "1");
-        });
-      },
-    });
-  }
   if (platform) {
     chips.push({
       label: "平台",
       value: platformLabel(platform),
-      onRemove: () => updateParams((next) => {
-        next.delete("platform");
-        next.set("page", "1");
-      }),
+      onRemove: () => setFilters({ platform: null }),
     });
   }
   if (status) {
     chips.push({
       label: "状态",
       value: ACTIVATION_STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => {
-        next.delete("status");
-        next.set("page", "1");
-      }),
+      onRemove: () => setFilters({ status: null }),
     });
   }
   if (online) {
     chips.push({
       label: "在线",
       value: "30 分钟内有心跳",
-      onRemove: () => updateParams((next) => {
-        next.delete("online");
-        next.set("page", "1");
-      }),
+      onRemove: () => setFilters({ online: null }),
     });
   }
   if (productId) {
@@ -140,20 +93,14 @@ function DevicesPageInner() {
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => {
-        next.delete("productId");
-        next.set("page", "1");
-      }),
+      onRemove: () => setFilters({ productId: null }),
     });
   }
   if (licenseId) {
     chips.push({
       label: "所属授权",
       value: licenseId.slice(0, 8),
-      onRemove: () => updateParams((next) => {
-        next.delete("licenseId");
-        next.set("page", "1");
-      }),
+      onRemove: () => setFilters({ licenseId: null }),
     });
   }
 
@@ -358,87 +305,29 @@ function DevicesPageInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              next.set("q", search);
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="搜索设备名、实例 ID、客户名或邮箱…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={productId || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按产品筛选">
-                  <SelectValue placeholder="全部产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部产品</SelectItem>
-                  {lookups.data?.products.map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ProductFilter products={lookups.data?.products} label="按产品筛选" width="w-[150px]" />
 
-              <Select
-                value={platform || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("platform");
-                    else next.set("platform", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[132px] text-xs" aria-label="按平台筛选">
-                  <SelectValue placeholder="全部平台" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部平台</SelectItem>
-                  {PLATFORM_OPTIONS.map((item) => (
-                    <SelectItem key={item} value={item}>
-                      {platformLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="platform" label="按平台筛选" allLabel="全部平台" width="w-[132px]">
+                {PLATFORM_OPTIONS.map((item) => (
+                  <SelectItem key={item} value={item}>
+                    {platformLabel(item)}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
 
-              <Select
-                value={status || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[124px] text-xs" aria-label="按状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  {ACTIVATION_STATUSES.map((item) => (
-                    <SelectItem key={item} value={item}>
-                      {ACTIVATION_STATUS_LABEL[item]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="status" label="按状态筛选" allLabel="全部状态" width="w-[124px]">
+                {ACTIVATION_STATUSES.map((item) => (
+                  <SelectItem key={item} value={item}>
+                    {ACTIVATION_STATUS_LABEL[item]}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
 
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -447,13 +336,7 @@ function DevicesPageInner() {
                     size="sm"
                     className="h-8 text-xs"
                     aria-pressed={online}
-                    onClick={() =>
-                      updateParams((next) => {
-                        if (online) next.delete("online");
-                        else next.set("online", "1");
-                        next.set("page", "1");
-                      })
-                    }
+                    onClick={() => setFilters({ online: online ? null : "1" })}
                   >
                     <Wifi className="size-3.5" /> 30 分钟内有心跳
                   </Button>
@@ -476,13 +359,7 @@ function DevicesPageInner() {
               rowKey={(row) => row.id}
               loading={isLoading || isRefreshing}
               sort={sort ? { key: sort, order } : null}
-              onSortChange={(key, nextOrder) =>
-                updateParams((next) => {
-                  next.set("sort", key);
-                  next.set("order", nextOrder);
-                  next.set("page", "1");
-                })
-              }
+              onSortChange={sortList}
               onRowClick={(row) => router.push(`/app/devices/${row.device.id}`)}
               caption="激活设备列表"
               empty={
@@ -509,21 +386,7 @@ function DevicesPageInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                unit="条激活记录"
-                disabled={isLoading || isRefreshing}
-                onPageChange={goToPage}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} unit="条激活记录" disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

@@ -80,6 +80,14 @@ export async function POST(req: NextRequest) {
         throw new ApiError(500, "INTERNAL_ERROR", "MFA 配置缺失，请联系组织所有者重置");
       }
       if (!verifyTotp(openSecret(user.mfa_secret_enc), body.totp)) {
+        recordFailure(pairKey, 8, 5 * 60_000);
+        recordFailure(ipKey, 30, 5 * 60_000);
+        void observeLoginFailure({
+          email: body.email,
+          ip: meta.ip,
+          requestId: meta.requestId,
+          userAgent: meta.userAgent,
+        });
         throw new ApiError(401, "CLIENT_AUTH_FAILED", "动态验证码不正确或已过期", { mfa_required: true });
       }
     }

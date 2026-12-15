@@ -2,12 +2,12 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Archive, MoreHorizontal, Pencil, Plus, RefreshCw, ShieldAlert, SlidersHorizontal, X } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,7 +17,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips, ProductFilter } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, useListQuery } from "@/components/app/list-query";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge, type Tone } from "@/components/app/status-badge";
@@ -52,21 +53,17 @@ const STATUS_TONE: Record<string, Tone> = { active: "success", archived: "neutra
 
 function FeaturesPageInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("feature:read");
   const canWrite = hasPermission("feature:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const productId = params.get("productId") ?? "";
   const status = params.get("status") ?? "";
 
-  const [search, setSearch] = useState(q);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<FeatureListRow | null>(null);
   const [archiving, setArchiving] = useState<FeatureListRow | null>(null);
@@ -77,18 +74,6 @@ function FeaturesPageInner() {
   );
   const lookups = useResource<Lookups>(canRead ? "/api/v1/admin/lookups" : null);
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
-
   const archive = async (row: FeatureListRow) => {
     await apiRequest(`/api/v1/admin/features/${row.id}`, { method: "DELETE" });
     toast.success("功能权限已归档", {
@@ -97,30 +82,19 @@ function FeaturesPageInner() {
     refresh();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (productId) {
     const product = lookups.data?.products.find((item) => item.id === productId);
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => next.delete("productId")),
+      onRemove: () => setFilters({ productId: null }),
     });
   }
   if (status) {
     chips.push({
       label: "状态",
       value: FEATURE_STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -236,7 +210,7 @@ function FeaturesPageInner() {
         width: "60px",
       },
     ],
-    [canWrite],
+    [canWrite, setEditing, setArchiving],
   );
 
   return (
@@ -274,62 +248,18 @@ function FeaturesPageInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按功能名称或编码搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={productId || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[164px] text-xs" aria-label="按产品筛选功能">
-                  <SelectValue placeholder="全部产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部产品</SelectItem>
-                  {(lookups.data?.products ?? []).map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ProductFilter products={lookups.data?.products} label="按产品筛选功能" width="w-[164px]" />
 
-              <Select
-                value={status || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[124px] text-xs" aria-label="按功能状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="active">生效中</SelectItem>
-                  <SelectItem value="archived">已归档</SelectItem>
-                </SelectContent>
-              </Select>
+              <FilterSelect name="status" label="按功能状态筛选" allLabel="全部状态" width="w-[124px]">
+                <SelectItem value="active">生效中</SelectItem>
+                <SelectItem value="archived">已归档</SelectItem>
+              </FilterSelect>
             </>
           }
         />
@@ -383,20 +313,7 @@ function FeaturesPageInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}
@@ -405,6 +322,7 @@ function FeaturesPageInner() {
       {canWrite ? (
         <>
           <FeatureFormDialog
+            key={editing?.id ?? (formOpen ? "new" : "closed")}
             open={formOpen || Boolean(editing)}
             onOpenChange={(open) => {
               if (!open) {
@@ -412,25 +330,8 @@ function FeaturesPageInner() {
                 setEditing(null);
               }
             }}
-            products={(lookups.data?.products ?? []).map((product) => ({
-              id: product.id,
-              name: product.name,
-              code: product.code,
-            }))}
-            initial={
-              editing
-                ? {
-                    id: editing.id,
-                    productId: editing.product.id,
-                    code: editing.code,
-                    name: editing.name,
-                    description: editing.description,
-                    valueType: editing.valueType,
-                    defaultValue: editing.defaultValue,
-                    status: editing.status,
-                  }
-                : null
-            }
+            products={lookups.data?.products}
+            initial={editing ? { ...editing, productId: editing.product.id } : null}
             onSaved={refresh}
           />
 

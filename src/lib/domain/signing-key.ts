@@ -33,9 +33,13 @@ export interface ActiveSigningKey {
   notAfter: Date | null;
 }
 
-function privateKeyPath(privateKeyRef: string): string {
-  // private_key_ref 只存文件名；目录来自配置，任何人都不能通过库里的值跳出目录。
-  return resolve(join(resolve(process.cwd(), config.signingKeyDir), basename(privateKeyRef)));
+// 密钥目录在运行时挂载，不能让构建器将整个工作目录当作部署依赖。
+export function signingKeyDirectory(): string {
+  return resolve(/* turbopackIgnore: true */ config.signingKeyDir);
+}
+
+export function privateKeyPath(privateKeyRef: string): string {
+  return join(signingKeyDirectory(), basename(privateKeyRef));
 }
 
 function toActiveKey(row: {

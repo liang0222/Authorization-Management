@@ -77,14 +77,13 @@ export interface EndpointFact {
   deprecated: boolean;
 }
 
-let cachedSpec: OpenApiDocument | null = null;
+let cachedSpec: { raw: string; spec: OpenApiDocument } | undefined;
 
 /** 读契约文件本身：`public/openapi/openapi-v1.yaml` 是唯一事实来源。 */
 export function loadOpenApiDocument(): OpenApiDocument {
-  if (cachedSpec) return cachedSpec;
   const file = readFileSync(join(process.cwd(), "public", "openapi", "openapi-v1.yaml"), "utf8");
-  cachedSpec = parseYaml(file) as OpenApiDocument;
-  return cachedSpec;
+  if (cachedSpec?.raw !== file) cachedSpec = { raw: file, spec: parseYaml(file) as OpenApiDocument };
+  return cachedSpec.spec;
 }
 
 /** 把 `paths` 拍平成有序端点清单（同一 path 内按 GET→POST 顺序）。 */

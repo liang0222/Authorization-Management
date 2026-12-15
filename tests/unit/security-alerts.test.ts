@@ -59,7 +59,7 @@ describe("告警报文脱敏", () => {
       event: "auth.login_bruteforce",
       email: "owner@example.com",
       ip: "203.0.113.9",
-      password: "License#2026",
+      password: "DEMO_ONLY_NotForProd_2026",
       nested: {
         token: "abc",
         authorization: "Bearer xyz",

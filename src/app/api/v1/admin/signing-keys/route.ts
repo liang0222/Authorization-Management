@@ -1,14 +1,14 @@
 import type { NextRequest } from "next/server";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { withAdmin } from "@/lib/auth/guard";
 import { ApiError, okResponse, pageResult, readJson, readListQuery } from "@/lib/http/api";
 import { translatePrismaError } from "@/lib/http/db-errors";
 import { writeAudit } from "@/lib/domain/audit";
-import { config } from "@/lib/config";
+import { signingKeyDirectory } from "@/lib/domain/signing-key";
 
 /**
  * Ed25519 签名密钥（规格 6.4 / 13.9）。
@@ -135,7 +135,7 @@ export async function POST(req: NextRequest) {
     const publicKeyDer = Uint8Array.from(spkiDer);
 
     // 私钥落盘：目录不存在则创建（0700），文件独占创建并显式收紧到 0600。
-    const keyDir = resolve(process.cwd(), config.signingKeyDir);
+    const keyDir = signingKeyDirectory();
     const fileName = `${kid}.pem`;
     const keyPath = join(keyDir, fileName);
     const pem = privateKey.export({ format: "pem", type: "pkcs8" });

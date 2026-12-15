@@ -11,12 +11,12 @@ import { demoAccountBootCheck, demoAccountIssuesFromRows, DEMO_DISPLAY_NAMES } f
 describe("演示账号检测", () => {
   it("命中：每个账号一条 issue，带上邮箱与 displayName", () => {
     const issues = demoAccountIssuesFromRows([
-      { email: "owner@xinglan.dev", display_name: "陈星岚" },
+      { email: "owner@example.invalid", display_name: "陈星岚" },
       { email: "ops@xinglan.dev", display_name: "林可" },
       { email: "audit@xinglan.dev", display_name: "周睿（审计）" },
     ]);
     expect(issues).toHaveLength(3);
-    expect(issues[0]).toContain("owner@xinglan.dev");
+    expect(issues[0]).toContain("owner@example.invalid");
     expect(issues[0]).toContain("陈星岚");
     expect(issues.join("\n")).toContain("公开的演示口令");
   });
@@ -27,8 +27,8 @@ describe("演示账号检测", () => {
 
   it("按邮箱去重（大小写不敏感）", () => {
     const issues = demoAccountIssuesFromRows([
-      { email: "Owner@Xinglan.dev", display_name: "陈星岚" },
-      { email: "owner@xinglan.dev", display_name: "陈星岚" },
+      { email: "OWNER@EXAMPLE.INVALID", display_name: "陈星岚" },
+      { email: "owner@example.invalid", display_name: "陈星岚" },
     ]);
     expect(issues).toHaveLength(1);
   });
@@ -55,8 +55,8 @@ describe("演示账号检测", () => {
   });
 
   it("生产 + 命中：issues 直接透传给启动闸门", async () => {
-    const check = await demoAccountBootCheck("production", async () => ["演示账号 owner@xinglan.dev"]);
-    expect(check.issues).toEqual(["演示账号 owner@xinglan.dev"]);
+    const check = await demoAccountBootCheck("production", async () => ["演示账号 owner@example.invalid"]);
+    expect(check.issues).toEqual(["演示账号 owner@example.invalid"]);
     expect(check.warning).toBeUndefined();
   });
 

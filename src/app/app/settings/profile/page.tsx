@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { BadgeCheck, KeyRound, Loader2, Lock, LogOut, MonitorSmartphone, RefreshCw, Save, ShieldCheck, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, InfoGrid, Section } from "@/components/app/page-header";
@@ -60,7 +60,8 @@ export default function ProfilePage() {
   const [revokeTarget, setRevokeTarget] = useState<SessionRow | null>(null);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
 
-  const [displayName, setDisplayName] = useState("");
+  const [draft, setDraft] = useState<{ source: typeof data; name: string }>();
+  const displayName = draft && draft.source === data ? draft.name : data?.displayName ?? "";
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
@@ -80,11 +81,6 @@ export default function ProfilePage() {
   const [disabling, setDisabling] = useState(false);
   const [disablePassword, setDisablePassword] = useState("");
   const [disableCode, setDisableCode] = useState("");
-
-  useEffect(() => {
-    if (!data) return;
-    setDisplayName(data.displayName);
-  }, [data]);
 
   const saveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -243,7 +239,7 @@ export default function ProfilePage() {
               <Input
                 id="profile-name"
                 value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
+                onChange={(event) => setDraft({ source: data, name: event.target.value })}
                 maxLength={60}
                 required
               />

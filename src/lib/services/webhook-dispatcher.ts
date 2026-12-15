@@ -1,24 +1,16 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { openSecret } from "@/lib/auth/secretbox";
 import { config } from "@/lib/config";
 import { safePostJson } from "@/lib/domain/outbound-http";
 
-/**
- * Webhook 投递器（规格 8 / 27.15）。
- *
- * 之前只有 `enqueueWebhook()` 写 pending，没有任何进程真正发出请求——事件永远停在队列里。
- * 这里补上真正的投递：
- * - 领取任务用 `FOR UPDATE SKIP LOCKED`，多实例并发跑也不会重复投递。
- * - 签名头 `X-License-Signature: v1=<hex hmac>`，签名原文是 `{timestamp}.{raw body}`。
- * - 失败按指数退避重试，超过 MAX_ATTEMPTS 置为 `dead`（保留记录，可人工重放）。
- * - 5xx / 网络错误重试；4xx 视为对方拒绝，直接 `failed` 不重试（重试也没用）。
- */
-
-const MAX_ATTEMPTS = 6;
 const REQUEST_TIMEOUT_MS = 10_000;
-/** 退避序列（秒）：30s, 2m, 8m, 32m, 2h。第 6 次失败进 dead。 */
+const CLAIM_DURATION_MS = 30_000;
+const MAX_CONCURRENCY = 4;
+/** 第 1 到第 5 次失败的等待时间，第 6 次失败进入死信。 */
 const BACKOFF_SECONDS = [30, 120, 480, 1920, 7200];
+const MAX_ATTEMPTS = BACKOFF_SECONDS.length + 1;
 
 export interface DispatchSummary {
   claimed: number;
@@ -33,10 +25,10 @@ interface ClaimedDelivery {
   event_type: string;
   payload: unknown;
   attempt_count: number;
+  next_attempt_at: Date;
   url: string;
   secret_enc: string | null;
   endpoint_status: string;
-  product_id: string;
 }
 
 function signatureFor(secret: string, timestamp: string, body: string): string {
@@ -44,64 +36,95 @@ function signatureFor(secret: string, timestamp: string, body: string): string {
 }
 
 /**
- * 领取一批到期任务。用一条 UPDATE ... WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)
- * 把「领取」做成原子操作，避免两个 worker 抢到同一行。
+ * delivering 期间用 next_attempt_at 记录领取期限。进程中断后，将超时视作该次投递失败，
+ * 按领取时刻计算剩余退避时间。旧版本留下的空期限或已过期记录也能重新入队。
  */
-async function claimBatch(limit: number): Promise<ClaimedDelivery[]> {
-  const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+async function recoverExpiredDeliveries(limit: number) {
+  const now = new Date();
+  const expired = await prisma.webhook_deliveries.findMany({
+    where: {
+      status: "delivering",
+      OR: [{ next_attempt_at: null }, { next_attempt_at: { lte: now } }],
+    },
+    orderBy: { next_attempt_at: "asc" },
+    select: { id: true, attempt_count: true, next_attempt_at: true },
+    take: limit,
+  });
+  await Promise.all(expired.map((row) => {
+    const exhausted = row.attempt_count >= MAX_ATTEMPTS;
+    const backoff = BACKOFF_SECONDS[row.attempt_count - 1] ?? 0;
+    const retryAt = row.next_attempt_at && new Date(row.next_attempt_at.getTime() - CLAIM_DURATION_MS + backoff * 1000);
+    return prisma.webhook_deliveries.updateMany({
+      where: {
+        id: row.id,
+        status: "delivering",
+        attempt_count: row.attempt_count,
+        next_attempt_at: row.next_attempt_at ? { lte: now } : null,
+      },
+      data: {
+        status: exhausted ? "dead" : "pending",
+        next_attempt_at: exhausted ? null : retryAt,
+        response_status: null,
+        last_error: "delivery_interrupted",
+      },
+    });
+  }));
+}
+
+/** 只领取本轮能立即发送的条目，一次原子更新同时取得本次序号和端点信息。 */
+async function claimBatch(limit: number, deliveryId?: string): Promise<ClaimedDelivery[]> {
+  const target = deliveryId ? Prisma.sql`AND id = ${deliveryId}::uuid` : Prisma.empty;
+  return prisma.$queryRaw<ClaimedDelivery[]>`
     UPDATE webhook_deliveries d
-    SET status = 'delivering', attempt_count = d.attempt_count + 1
+    SET status = 'delivering', attempt_count = d.attempt_count + 1,
+        next_attempt_at = ${new Date(Date.now() + CLAIM_DURATION_MS)}
     FROM (
       SELECT id FROM webhook_deliveries
       WHERE status = 'pending'
         AND (next_attempt_at IS NULL OR next_attempt_at <= now())
-      ORDER BY created_at
+        ${target}
+      ORDER BY created_at, id
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
-    ) AS due
-    WHERE d.id = due.id
-    RETURNING d.id
+    ) AS due, webhook_endpoints e
+    WHERE d.id = due.id AND d.endpoint_id = e.id
+    RETURNING d.id, d.event_id, d.event_type, d.payload, d.attempt_count, d.next_attempt_at,
+              e.url, e.secret_enc, e.status::text AS endpoint_status
   `;
-  if (rows.length === 0) return [];
-
-  const ids = rows.map((row) => row.id);
-  const deliveries = await prisma.webhook_deliveries.findMany({
-    where: { id: { in: ids } },
-    include: { webhook_endpoints: { select: { url: true, secret_enc: true, status: true, product_id: true } } },
-  });
-  return deliveries.map((delivery) => ({
-    id: delivery.id,
-    event_id: delivery.event_id,
-    event_type: delivery.event_type,
-    payload: delivery.payload,
-    attempt_count: delivery.attempt_count,
-    url: delivery.webhook_endpoints.url,
-    secret_enc: delivery.webhook_endpoints.secret_enc,
-    endpoint_status: delivery.webhook_endpoints.status,
-    product_id: delivery.webhook_endpoints.product_id,
-  }));
 }
 
-async function deliverOne(delivery: ClaimedDelivery): Promise<"succeeded" | "failed" | "dead" | "skipped"> {
-  // 端点被停用/归档时不应该再往外发，直接标记失败并说明原因。
+/** 旧请求可能在超时恢复后才返回，只有持有本次领取记录的进程可以写结果。 */
+async function finishDelivery(
+  delivery: ClaimedDelivery,
+  status: "succeeded" | "dead" | "pending",
+  responseStatus: number | null,
+  error: string | null,
+): Promise<TestDeliveryResult["outcome"]> {
+  const result = await prisma.webhook_deliveries.updateMany({
+    where: {
+      id: delivery.id,
+      status: "delivering",
+      attempt_count: delivery.attempt_count,
+      next_attempt_at: delivery.next_attempt_at,
+    },
+    data: {
+      status,
+      response_status: responseStatus,
+      last_error: error?.slice(0, 500) ?? null,
+      delivered_at: status === "succeeded" ? new Date() : null,
+      next_attempt_at: status === "pending" ? new Date(Date.now() + BACKOFF_SECONDS[delivery.attempt_count - 1] * 1000) : null,
+    },
+  });
+  if (!result.count) return "skipped";
+  return status === "pending" ? "failed" : status;
+}
+
+async function deliverOne(delivery: ClaimedDelivery): Promise<TestDeliveryResult["outcome"]> {
+  if (delivery.next_attempt_at.getTime() <= Date.now()) return "skipped";
   if (delivery.endpoint_status !== "active") {
-    await prisma.webhook_deliveries.update({
-      where: { id: delivery.id },
-      data: {
-        status: "dead",
-        last_error: `endpoint_${delivery.endpoint_status}`,
-        response_status: null,
-      },
-    });
-    return "dead";
+    return finishDelivery(delivery, "dead", null, `endpoint_${delivery.endpoint_status}`);
   }
-  if (!delivery.secret_enc) {
-    await prisma.webhook_deliveries.update({
-      where: { id: delivery.id },
-      data: { status: "dead", last_error: "missing_secret" },
-    });
-    return "dead";
-  }
+  if (!delivery.secret_enc) return finishDelivery(delivery, "dead", null, "missing_secret");
 
   const body = JSON.stringify(delivery.payload);
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -109,81 +132,32 @@ async function deliverOne(delivery: ClaimedDelivery): Promise<"succeeded" | "fai
   try {
     secret = openSecret(delivery.secret_enc);
   } catch {
-    await prisma.webhook_deliveries.update({
-      where: { id: delivery.id },
-      data: { status: "dead", last_error: "secret_decrypt_failed" },
-    });
-    return "dead";
+    return finishDelivery(delivery, "dead", null, "secret_decrypt_failed");
   }
 
-  let responseStatus: number | null = null;
-  let errorText: string | null = null;
-  {
-    // SSRF 防护：解析 DNS 后校验每个地址，且用同一个已校验地址建连（见 outbound-http.ts）。
-    // 不跟随重定向：回调地址若被劫持成 30x，跟随会把数据发到未验证的主机。
-    const result = await safePostJson({
-      url: delivery.url,
-      body,
-      headers: {
-        "content-type": "application/json",
-        "user-agent": "ziming-license-webhook/1.5",
-        "x-license-event-id": delivery.event_id,
-        "x-license-event-type": delivery.event_type,
-        "x-license-timestamp": timestamp,
-        "x-license-signature": signatureFor(secret, timestamp, body),
-      },
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      policy: { allowHttpLoopback: config.deploymentEnv !== "production" },
-    });
-    responseStatus = result.status;
-    if (result.error) errorText = result.error;
-    if (responseStatus !== null && responseStatus >= 200 && responseStatus < 300) {
-      await prisma.webhook_deliveries.update({
-        where: { id: delivery.id },
-        data: {
-          status: "succeeded",
-          response_status: responseStatus,
-          delivered_at: new Date(),
-          last_error: null,
-          next_attempt_at: null,
-        },
-      });
-      return "succeeded";
-    }
-    errorText = errorText ?? `HTTP ${responseStatus}`;
-  }
-
-  /**
-   * SSRF 拦截是终态：地址本身被策略拒绝，重试一万次也还是被拒绝。
-   * 继续重试只会让队列积压，且每次都尝试一次 DNS 解析。
-   */
-  const blocked = errorText?.startsWith("blocked_url:") || errorText === "blocked_address";
-  const retryable =
-    !blocked && (responseStatus === null || responseStatus >= 500 || responseStatus === 429);
-  const nextAttempt = delivery.attempt_count + 1;
-  if (!retryable || nextAttempt >= MAX_ATTEMPTS) {
-    await prisma.webhook_deliveries.update({
-      where: { id: delivery.id },
-      data: {
-        status: "dead",
-        response_status: responseStatus,
-        last_error: errorText?.slice(0, 500) ?? "unknown_error",
-      },
-    });
-    return "dead";
-  }
-
-  const backoff = BACKOFF_SECONDS[Math.min(nextAttempt - 1, BACKOFF_SECONDS.length - 1)];
-  await prisma.webhook_deliveries.update({
-    where: { id: delivery.id },
-    data: {
-      status: "pending",
-      response_status: responseStatus,
-      last_error: errorText?.slice(0, 500) ?? null,
-      next_attempt_at: new Date(Date.now() + backoff * 1000),
+  const result = await safePostJson({
+    url: delivery.url,
+    body,
+    headers: {
+      "content-type": "application/json",
+      "user-agent": "ziming-license-webhook/1.5",
+      "x-license-event-id": delivery.event_id,
+      "x-license-event-type": delivery.event_type,
+      "x-license-timestamp": timestamp,
+      "x-license-signature": signatureFor(secret, timestamp, body),
     },
-  });
-  return "failed";
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    policy: { allowHttpLoopback: config.deploymentEnv !== "production" },
+  }).catch(() => ({ status: null, error: "request_failed" }));
+  const status = result.status;
+  if (status !== null && status >= 200 && status < 300) {
+    return finishDelivery(delivery, "succeeded", status, null);
+  }
+  const error = result.error ?? `HTTP ${status}`;
+  const blocked = error.startsWith("blocked_url:") || error === "blocked_address";
+  const retryable = !blocked && (status === null || status >= 500 || status === 429);
+  const retry = retryable && delivery.attempt_count < MAX_ATTEMPTS;
+  return finishDelivery(delivery, retry ? "pending" : "dead", status, error);
 }
 
 /**
@@ -212,7 +186,7 @@ export async function deliverTestEvent(
 ): Promise<TestDeliveryResult> {
   const endpoint = await prisma.webhook_endpoints.findFirst({
     where: { id: endpointId, organization_id: organizationId },
-    select: { id: true, url: true, secret_enc: true, status: true, product_id: true },
+    select: { id: true, url: true, secret_enc: true, status: true },
   });
   if (!endpoint) throw new Error("endpoint_not_found");
 
@@ -228,16 +202,18 @@ export async function deliverTestEvent(
     },
   };
 
+  const expiresAt = new Date(Date.now() + CLAIM_DURATION_MS);
   const created = await prisma.webhook_deliveries.create({
     data: {
       endpoint_id: endpoint.id,
       event_id: eventId,
       event_type: "webhook.test",
       payload: payload as never,
-      status: "pending",
-      next_attempt_at: new Date(),
+      status: "delivering",
+      attempt_count: 1,
+      next_attempt_at: expiresAt,
     },
-    select: { id: true },
+    select: { id: true, attempt_count: true },
   });
 
   const started = Date.now();
@@ -246,11 +222,11 @@ export async function deliverTestEvent(
     event_id: eventId,
     event_type: "webhook.test",
     payload,
-    attempt_count: 0,
+    attempt_count: created.attempt_count,
+    next_attempt_at: expiresAt,
     url: endpoint.url,
     secret_enc: endpoint.secret_enc,
     endpoint_status: endpoint.status,
-    product_id: endpoint.product_id,
   });
 
   const row = await prisma.webhook_deliveries.findUnique({
@@ -268,33 +244,35 @@ export async function deliverTestEvent(
   };
 }
 
-/** 领取并投递一批到期任务，返回统计。可由定时器或手动触发调用。 */
-export async function dispatchDueWebhooks(limit = 20): Promise<DispatchSummary> {
-  const batch = await claimBatch(limit);
-  const summary: DispatchSummary = { claimed: batch.length, succeeded: 0, failed: 0, dead: 0 };
-  for (const delivery of batch) {
-    const outcome = await deliverOne(delivery);
-    if (outcome === "succeeded") summary.succeeded += 1;
-    else if (outcome === "failed") summary.failed += 1;
-    else if (outcome === "dead") summary.dead += 1;
+/** 只在有发送位置时领取下一组，避免长批次中排队等待的任务先过期。 */
+export async function dispatchDueWebhooks(limit = 20, deliveryId?: string): Promise<DispatchSummary> {
+  const summary: DispatchSummary = { claimed: 0, succeeded: 0, failed: 0, dead: 0 };
+  if (!deliveryId) await recoverExpiredDeliveries(limit);
+  while (summary.claimed < limit) {
+    const size = Math.min(MAX_CONCURRENCY, limit - summary.claimed);
+    const batch = await claimBatch(size, deliveryId);
+    summary.claimed += batch.length;
+    const outcomes = await Promise.all(batch.map(deliverOne));
+    for (const outcome of outcomes) {
+      if (outcome !== "skipped") summary[outcome] += 1;
+    }
+    if (batch.length < size || deliveryId) break;
   }
   return summary;
 }
 
-/** 手动重放：把一条 dead/failed 记录放回队列，并清零退避时间。 */
-export async function requeueDelivery(deliveryId: string, organizationId: string) {
-  const delivery = await prisma.webhook_deliveries.findFirst({
+/** 手动重放只恢复待投递状态，真正领取任务时才累计一次。 */
+export async function requeueDelivery(deliveryId: string, organizationId: string, expectedAttempt?: number) {
+  const [updated] = await prisma.webhook_deliveries.updateManyAndReturn({
     where: {
       id: deliveryId,
-      webhook_endpoints: { organization_id: organizationId },
+      webhook_endpoints: { organization_id: organizationId, status: { not: "archived" } },
+      status: { in: ["dead", "failed"] },
+      attempt_count: expectedAttempt,
     },
-    select: { id: true, status: true },
+    data: { status: "pending", next_attempt_at: null, last_error: null, response_status: null },
   });
-  if (!delivery) return null;
-  return prisma.webhook_deliveries.update({
-    where: { id: delivery.id },
-    data: { status: "pending", next_attempt_at: null, last_error: null },
-  });
+  return updated ?? null;
 }
 
 /**
@@ -306,7 +284,10 @@ export async function requeueDelivery(deliveryId: string, organizationId: string
 export function startWebhookWorker(): void {
   const intervalMs = Number(process.env.WEBHOOK_WORKER_INTERVAL_MS ?? 5_000);
 
+  let running = false;
   const tick = async () => {
+    if (running) return;
+    running = true;
     try {
       const summary = await dispatchDueWebhooks(20);
       if (summary.claimed > 0) {
@@ -317,6 +298,8 @@ export function startWebhookWorker(): void {
     } catch (error) {
       // 投递器不能因为一次失败就退出：下一轮继续。
       console.error("[webhook] dispatch cycle failed", error);
+    } finally {
+      running = false;
     }
   };
 

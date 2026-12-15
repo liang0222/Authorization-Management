@@ -4,7 +4,7 @@ import { withAdmin } from "@/lib/auth/guard";
 import { ApiError, okResponse } from "@/lib/http/api";
 import { translatePrismaError } from "@/lib/http/db-errors";
 import { writeAudit } from "@/lib/domain/audit";
-import { dispatchDueWebhooks } from "@/lib/services/webhook-dispatcher";
+import { dispatchDueWebhooks, requeueDelivery } from "@/lib/services/webhook-dispatcher";
 
 /**
  * 重放失败投递（规格第 8 节：多次失败进入 dead 状态供管理后台重放）。
@@ -32,17 +32,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       throw new ApiError(409, "CONFLICT", "端点已归档，不能重放投递");
     }
 
-    const now = new Date();
     try {
-      const updated = await prisma.webhook_deliveries.update({
-        where: { id },
-        data: {
-          status: "pending",
-          // 重放算一次新的尝试，attempt_count 累加，便于后台看“这条已经试过几次”。
-          attempt_count: { increment: 1 },
-          next_attempt_at: now,
-        },
-      });
+      const updated = await requeueDelivery(id, session.organization.id, delivery.attempt_count);
+      if (!updated) throw new ApiError(409, "CONFLICT", "投递状态已变化，请刷新后重试");
 
       await writeAudit({
         organizationId: session.organization.id,
@@ -69,10 +61,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
       // 重放后立刻投递一次，而不是干等下一个轮询周期：运维点了按钮就该看到结果。
       // 投递失败不影响接口成功——结果会体现在返回的 dispatch 里。
-      const dispatch = await dispatchDueWebhooks(5).catch(() => null);
+      const dispatch = await dispatchDueWebhooks(1, id).catch(() => null);
       const after = await prisma.webhook_deliveries.findUnique({
         where: { id },
-        select: { status: true, response_status: true, last_error: true, attempt_count: true },
+        select: { status: true, response_status: true, last_error: true, attempt_count: true, next_attempt_at: true },
       });
 
       return okResponse(
@@ -82,7 +74,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
           responseStatus: after?.response_status ?? null,
           lastError: after?.last_error ?? null,
           attemptCount: after?.attempt_count ?? updated.attempt_count,
-          nextAttemptAt: updated.next_attempt_at?.toISOString() ?? null,
+          nextAttemptAt: after?.status === "pending" ? after.next_attempt_at?.toISOString() ?? null : null,
           eventId: updated.event_id,
           eventType: updated.event_type,
           dispatch,

@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "SDK 与示例" };
+export const metadata: Metadata = {
+  title: "软件激活与心跳的六种语言示例",
+  description: "查看 Python、Node.js、PHP、Go、Java 和 C# 的授权接入示例，配置沙箱并处理授权拒绝与限流。",
+};
 
 export default function SdksPage() {
   return (

@@ -137,7 +137,7 @@ export function checkProdEnv(env: EnvLike): EnvCheckItem[] {
 function checkDatabaseUrl(raw: string | undefined): EnvCheckItem {
   const name = "LICENSE_DB_URL";
   if (!raw || raw.trim().length === 0) {
-    return { name, status: "FAIL", detail: "未设置，会回落到本机开发库（含开发口令 licensing_dev_pw）" };
+    return { name, status: "FAIL", detail: "未设置，会回落到本机开发库（含开发口令 local_dev_placeholder_only）" };
   }
 
   let url: URL;
@@ -149,7 +149,7 @@ function checkDatabaseUrl(raw: string | undefined): EnvCheckItem {
   if (!/^postgres(ql)?:$/.test(url.protocol)) {
     return { name, status: "FAIL", detail: `协议应为 postgresql:，当前是 ${url.protocol}` };
   }
-  if (url.password === "licensing_dev_pw") {
+  if (url.password === "local_dev_placeholder_only") {
     return { name, status: "FAIL", detail: "仍在使用开发默认口令" };
   }
 

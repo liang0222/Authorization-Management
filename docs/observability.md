@@ -37,6 +37,7 @@ curl -s http://127.0.0.1:3100/health/ready
 
 | 指标 | 类型 | 含义 |
 | --- | --- | --- |
+| `licensing_docs_pageviews_total{env,page}` | counter | 公开文档可见浏览量，按部署环境与页面路径汇总 |
 | `licensing_api_requests_24h` | gauge | 24 小时请求总量 |
 | `licensing_api_success_24h` | gauge | 其中 `< 400` 的数量 |
 | `licensing_api_success_ratio_24h` | gauge | 成功率（0~1） |
@@ -47,6 +48,11 @@ curl -s http://127.0.0.1:3100/health/ready
 | `licensing_webhook_deliveries{status}` | gauge | 投递状态分布（succeeded/failed/dead/...） |
 | `licensing_backup_jobs{status}` | gauge | 备份作业状态分布 |
 | `licensing_info{env}` | gauge | 部署形态标记 |
+
+近 30 天生产文档 PV 使用 `sum(increase(licensing_docs_pageviews_total{env="production"}[30d]))`。
+Prometheus 需逐实例抓取并保留至少 30 天数据。页面可见且路径变化时上报，刷新也计一次。
+计数器随进程重启归零，只累计导航表内的页面。预取与后台 API 调用不计入，浏览器禁用脚本、
+阻止请求或自动化访问都会影响统计；该指标衡量浏览次数，独立访客数需另行统计。
 
 采集示例（`/etc/prometheus/prometheus.yml`）：
 

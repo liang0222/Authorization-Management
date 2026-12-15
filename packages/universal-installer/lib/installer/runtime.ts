@@ -4,12 +4,11 @@
  * 只做三件事：挑适配器、定位数据目录、给页面/路由一个带短缓存的读取入口。
  * 通用核心（store/state/lock/orchestrator…）不认识 Next.js，也不该认识。
  */
-import { join } from "node:path";
 import { hostDatabaseUrl } from "../../host/database-url";
 import { LicensingSaasAdapter } from "./adapters/licensing-saas";
 import { licensingSaasManifest, LICENSING_SAAS_PROJECT_ID } from "./adapters/licensing-saas/manifest";
 import { readSnapshot } from "./orchestrator";
-import { dataRoot, readLock } from "./store";
+import { projectDataDir, readLock } from "./store";
 import { probeEnvironment } from "./env-probe";
 import type { CheckItem, InstallSnapshot, ProjectManifest } from "./contract";
 
@@ -28,7 +27,7 @@ export function manifest(): ProjectManifest {
 
 /** 该项目专属的数据目录。 */
 export function installDataDir(): string {
-  return join(dataRoot(), LICENSING_SAAS_PROJECT_ID);
+  return projectDataDir(LICENSING_SAAS_PROJECT_ID);
 }
 
 /* -------------------------------------------------------------- 门禁快照缓存 */
@@ -53,19 +52,12 @@ const GATE_TTL_MS = 5000;
  * DEV_DEFAULTS 回退），那会让一个正常运行的实例被判成 UNKNOWN 从而拒绝进后台。
  */
 export async function readInstallGate(force = false): Promise<InstallSnapshot> {
-  const dir = installDataDir();
-  const databaseUrl = hostDatabaseUrl();
-
-  if (readLock(dir)) {
-    return readSnapshot({ adapter: adapter(), projectDir: projectDir(), databaseUrl });
-  }
-
-  if (!force && gateCache && Date.now() - gateCache.at < GATE_TTL_MS) {
+  if (!force && gateCache && Date.now() - gateCache.at < GATE_TTL_MS && !readLock(installDataDir())) {
     return gateCache.snapshot;
   }
 
-  const snapshot = await readSnapshot({ adapter: adapter(), projectDir: projectDir(), databaseUrl });
-  gateCache = { at: Date.now(), snapshot };
+  const snapshot = await readSnapshot({ adapter: adapter(), projectDir: projectDir(), databaseUrl: hostDatabaseUrl() });
+  gateCache = snapshot.source === "lock" ? null : { at: Date.now(), snapshot };
   return snapshot;
 }
 

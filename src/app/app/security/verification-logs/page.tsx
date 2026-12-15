@@ -1,16 +1,17 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Activity, AlertTriangle, Gauge, RefreshCw, ShieldAlert, Timer, X } from "lucide-react";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips, ProductFilter } from "@/components/app/filter-bar";
+import { resetFilters as clearFilters, setFilters, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { HttpStatusBadge, ToneBadge } from "@/components/app/status-badge";
 import { CopyButton } from "@/components/app/copy-button";
@@ -90,21 +91,17 @@ function StatTile({
 
 function VerificationLogsInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, session, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("verification:read");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const productId = params.get("productId") ?? "";
   const statusBucket = params.get("status") ?? "";
   const route = params.get("route") ?? "";
 
-  const [search, setSearch] = useState(q);
   const [routeInput, setRouteInput] = useState(route);
   const [selected, setSelected] = useState<VerificationLogRow | null>(null);
 
@@ -114,37 +111,18 @@ function VerificationLogsInner() {
   );
   const lookups = useResource<Lookups>(canRead ? "/api/v1/admin/lookups" : null);
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
   const resetFilters = () => {
-    setSearch("");
     setRouteInput("");
-    router.replace(pathname, { scroll: false });
+    clearFilters();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (route) {
     chips.push({
       label: "路径",
       value: route,
       onRemove: () => {
         setRouteInput("");
-        updateParams((next) => next.delete("route"));
+        setFilters({ route: null });
       },
     });
   }
@@ -153,7 +131,7 @@ function VerificationLogsInner() {
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => next.delete("productId")),
+      onRemove: () => setFilters({ productId: null }),
     });
   }
   if (statusBucket) {
@@ -161,7 +139,7 @@ function VerificationLogsInner() {
     chips.push({
       label: "状态",
       value: bucket?.label ?? statusBucket,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -301,15 +279,7 @@ function VerificationLogsInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按 request_id 搜索…"
           chips={chips}
           onReset={resetFilters}
@@ -320,60 +290,20 @@ function VerificationLogsInner() {
                 onChange={(event) => setRouteInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter") return;
-                  updateParams((next) => {
-                    if (routeInput.trim()) next.set("route", routeInput.trim());
-                    else next.delete("route");
-                    next.set("page", "1");
-                  });
+                  setFilters({ route: routeInput.trim() });
                 }}
                 placeholder="路径包含 /activations"
                 className="h-8 w-[190px] font-mono text-xs"
                 aria-label="按请求路径筛选"
               />
-              <Select
-                value={statusBucket || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按 HTTP 状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  {STATUS_BUCKETS.map((bucket) => (
-                    <SelectItem key={bucket.value} value={bucket.value}>
-                      {bucket.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={productId || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按产品筛选验证日志">
-                  <SelectValue placeholder="全部产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部产品</SelectItem>
-                  {(lookups.data?.products ?? []).map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="status" label="按 HTTP 状态筛选" allLabel="全部状态" width="w-[150px]">
+                {STATUS_BUCKETS.map((bucket) => (
+                  <SelectItem key={bucket.value} value={bucket.value}>
+                    {bucket.label}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
+              <ProductFilter products={lookups.data?.products} label="按产品筛选验证日志" width="w-[150px]" />
             </>
           }
         />
@@ -424,20 +354,7 @@ function VerificationLogsInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

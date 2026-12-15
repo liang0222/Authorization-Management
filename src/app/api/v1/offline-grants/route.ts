@@ -15,6 +15,7 @@ import { prisma } from "@/lib/db";
 import { toPrismaBytes } from "@/lib/auth/totp";
 import { computeEffectiveState } from "@/lib/domain/effective-status";
 import { writeAudit } from "@/lib/domain/audit";
+import { assertActivationTokenBinding } from "@/lib/services/activations";
 
 /**
  * POST /api/v1/offline-grants（规格 4.13）：申请离线授权文件。
@@ -45,34 +46,38 @@ const MAX_OFFLINE_SECONDS = 90 * 24 * 3600;
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
   return withPublic(req, async ({ client, requestId, ip }) => {
-    return withIdempotency(req, client, "offline-grants", rawBody, async () => {
-      let body: z.infer<typeof schema> = {};
-      if (rawBody.trim().length > 0) {
-        try {
-          body = schema.parse(JSON.parse(rawBody));
-        } catch {
-          throw new ApiError(400, "INVALID_REQUEST", "请求体必须是合法 JSON");
-        }
+    let body: z.infer<typeof schema> = {};
+    if (rawBody.trim().length > 0) {
+      try {
+        body = schema.parse(JSON.parse(rawBody));
+      } catch {
+        throw new ApiError(400, "INVALID_REQUEST", "请求体必须是合法 JSON");
       }
+    }
 
-      const verification = verifyActivationToken(bearerToken(req));
-      if (!verification.ok) {
-        throw new ApiError(
-          401,
-          "CLIENT_AUTH_FAILED",
-          verification.reason === "expired"
-            ? "访问令牌已过期，请先心跳刷新令牌再申请离线授权"
-            : "访问令牌无效",
-        );
-      }
-      const payload = verification.payload;
-      if (payload.pid !== client.productId) {
-        throw new ApiError(422, "PRODUCT_MISMATCH", "令牌与客户端标识不匹配");
-      }
-      if (body.activation_id && body.activation_id !== payload.aid) {
-        throw new ApiError(403, "FORBIDDEN", "令牌只能为自身所属的激活申请离线授权");
-      }
+    const accessToken = bearerToken(req);
+    const verification = verifyActivationToken(accessToken);
+    if (!verification.ok) {
+      throw new ApiError(
+        401,
+        "CLIENT_AUTH_FAILED",
+        verification.reason === "expired"
+          ? "访问令牌已过期，请先心跳刷新令牌再申请离线授权"
+          : "访问令牌无效",
+      );
+    }
+    const payload = verification.payload;
+    await assertActivationTokenBinding(client, payload, { scope: "offline:grant" });
+    if (body.activation_id && body.activation_id !== payload.aid) {
+      throw new ApiError(403, "FORBIDDEN", "令牌只能为自身所属的激活申请离线授权");
+    }
 
+    return withIdempotency(
+      req,
+      client,
+      "offline-grants",
+      rawBody,
+      async () => {
       const activation = await prisma.activations.findFirst({
         where: { id: payload.aid, organization_id: payload.org, status: "active" },
         include: { licenses: { include: { products: true } }, devices: true },
@@ -238,6 +243,8 @@ export async function POST(req: NextRequest) {
         requestId,
         { status: 201 },
       );
-    });
+      },
+      accessToken,
+    );
   });
 }

@@ -2,12 +2,12 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { MoreHorizontal, Pencil, Plus, RefreshCw, ShieldAlert, Ticket, UserRound, X } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,7 +18,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, sortList, useActionDialog, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge, type Tone } from "@/components/app/status-badge";
 import { CreateCustomerDialog, EditCustomerDialog, type CustomerDetail } from "@/components/catalog/customer-dialogs";
@@ -34,23 +35,19 @@ const STATUS_TONE: Record<string, Tone> = { active: "success", disabled: "warnin
 
 function CustomersPageInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("customer:read");
   const canWrite = hasPermission("customer:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const status = params.get("status") ?? "";
   const sort = params.get("sort") ?? "";
   const order = (params.get("order") ?? "desc") as "asc" | "desc";
 
-  const [search, setSearch] = useState(q);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useActionDialog("create");
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const query = buildQuery({ page, pageSize, q, status, sort, order });
@@ -60,18 +57,6 @@ function CustomersPageInner() {
   const editing = useResource<{ customer: CustomerDetail }>(
     canRead && editingId ? `/api/v1/admin/customers/${editingId}` : null,
   );
-
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
 
   const toggleStatus = async (row: CustomerRow) => {
     const nextStatus = row.status === "active" ? "disabled" : "active";
@@ -90,22 +75,11 @@ function CustomersPageInner() {
     }
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (status) {
     chips.push({
       label: "状态",
       value: STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -284,38 +258,15 @@ function CustomersPageInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按客户名称、编号或邮箱搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
-            <Select
-              value={status || "all"}
-              onValueChange={(value) =>
-                updateParams((next) => {
-                  if (value === "all") next.delete("status");
-                  else next.set("status", value);
-                  next.set("page", "1");
-                })
-              }
-            >
-              <SelectTrigger size="sm" className="h-8 w-[128px] text-xs" aria-label="按客户状态筛选">
-                <SelectValue placeholder="全部状态" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部状态</SelectItem>
-                <SelectItem value="active">正常</SelectItem>
-                <SelectItem value="disabled">已停用</SelectItem>
-              </SelectContent>
-            </Select>
+            <FilterSelect name="status" label="按客户状态筛选" allLabel="全部状态" width="w-[128px]">
+              <SelectItem value="active">正常</SelectItem>
+              <SelectItem value="disabled">已停用</SelectItem>
+            </FilterSelect>
           }
         />
 
@@ -346,13 +297,7 @@ function CustomersPageInner() {
               onRowClick={(row) => router.push(`/app/customers/${row.id}`)}
               loading={isLoading || isRefreshing}
               sort={{ key: sort, order }}
-              onSortChange={(key, nextOrder) =>
-                updateParams((next) => {
-                  next.set("sort", key);
-                  next.set("order", nextOrder);
-                  next.set("page", "1");
-                })
-              }
+              onSortChange={sortList}
               caption="客户列表"
               empty={
                 <EmptyState
@@ -376,20 +321,7 @@ function CustomersPageInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}
@@ -404,7 +336,7 @@ function CustomersPageInner() {
               refresh();
             }}
           />
-          {editing.data ? (
+          {editing.data?.customer.id === editingId ? (
             <EditCustomerDialog
               open={Boolean(editingId)}
               onOpenChange={(open) => {

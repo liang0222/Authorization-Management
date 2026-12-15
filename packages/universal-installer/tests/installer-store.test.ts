@@ -1,7 +1,11 @@
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+import { expectFileMode } from "./file-mode";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { Client } from "pg";
+import { licensingSaasManifest } from "../lib/installer/adapters/licensing-saas/manifest";
+import { readSnapshot } from "../lib/installer/orchestrator";
 import { canRunInstall } from "../lib/installer/state";
 import {
   appendLog,
@@ -26,35 +30,32 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
 
 describe("数据目录定位", () => {
   it("默认根目录在 /var/lib/universal-installer", () => {
-    const saved = process.env.INSTALLER_DATA_DIR;
-    delete process.env.INSTALLER_DATA_DIR;
-    expect(dataRoot()).toBe("/var/lib/universal-installer");
-    if (saved !== undefined) process.env.INSTALLER_DATA_DIR = saved;
+    vi.stubEnv("INSTALLER_DATA_DIR", undefined);
+    expect(dataRoot()).toBe(resolve("/var/lib/universal-installer"));
   });
 
   it("INSTALLER_DATA_DIR 可覆盖", () => {
-    const saved = process.env.INSTALLER_DATA_DIR;
-    process.env.INSTALLER_DATA_DIR = "/tmp/custom-root";
-    expect(dataRoot()).toBe("/tmp/custom-root");
-    if (saved === undefined) delete process.env.INSTALLER_DATA_DIR;
-    else process.env.INSTALLER_DATA_DIR = saved;
+    vi.stubEnv("INSTALLER_DATA_DIR", join(dir, "custom-root"));
+    expect(dataRoot()).toBe(join(dir, "custom-root"));
   });
 
   it("项目 id 带路径分隔符直接抛错（防穿越）", () => {
     expect(() => projectDataDir("../etc")).toThrow();
+    expect(() => projectDataDir("..\\etc")).toThrow();
     expect(() => projectDataDir("a/b")).toThrow();
     expect(() => projectDataDir("Bad-Id")).toThrow();
   });
 
   it("合法 id 落在根目录之下", () => {
-    const path = projectDataDir("licensing-saas");
-    expect(path.startsWith(dataRoot())).toBe(true);
-    expect(path.endsWith("/licensing-saas")).toBe(true);
+    vi.stubEnv("INSTALLER_DATA_DIR", dir);
+    expect(projectDataDir("licensing-saas")).toBe(join(dir, "licensing-saas"));
   });
 });
 
@@ -63,7 +64,7 @@ describe("原子写", () => {
     const path = join(dir, "a.txt");
     atomicWrite(path, "hello");
     expect(readFileSync(path, "utf8")).toBe("hello");
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expectFileMode(path, 0o600);
   });
 
   it("覆盖写不会残留临时文件", () => {
@@ -78,7 +79,7 @@ describe("原子写", () => {
   it("支持自定义权限（配置文件用 0600，目录用 0700）", () => {
     const path = join(dir, "c.env");
     atomicWrite(path, "A=1", 0o640);
-    expect(statSync(path).mode & 0o777).toBe(0o640);
+    expectFileMode(path, 0o640);
   });
 });
 
@@ -253,6 +254,65 @@ describe("buildSnapshot 五级判定", () => {
     expect(snapshot.state).toBe("INSTALLED");
     expect(snapshot.source).toBe("lock");
     expect(snapshot.tampered).toBe(false);
+  });
+});
+
+describe("安装状态读取", () => {
+  const options = {
+    adapter: { getManifest: async () => licensingSaasManifest },
+    projectDir: process.cwd(),
+    databaseUrl: "postgresql://test@localhost/installer_test",
+  };
+
+  beforeEach(() => {
+    vi.stubEnv("INSTALLER_DATA_DIR", dir);
+    vi.spyOn(Client.prototype, "connect").mockRejectedValue(new Error("offline"));
+  });
+
+  it("已安装实例读取本地锁，无须建立数据库连接", async () => {
+    const { id, version } = licensingSaasManifest.project;
+    writeLock(projectDataDir(id), {
+      projectId: id,
+      projectVersion: version,
+      installerVersion: "1.0.0",
+      installedAt: "2026-11-04T00:00:00.000Z",
+      recordId: null,
+      adopted: false,
+    });
+    expect(await readSnapshot(options)).toMatchObject({ state: "INSTALLED", source: "lock" });
+    expect(Client.prototype.connect).not.toHaveBeenCalled();
+  });
+
+  it("无锁且数据库断连时禁止安装", async () => {
+    const snapshot = await readSnapshot(options);
+    expect(Client.prototype.connect).toHaveBeenCalledTimes(1);
+    expect(snapshot.state).toBe("UNKNOWN");
+    expect(canRunInstall(snapshot.state)).toBe(false);
+  });
+
+  it("优先用数据库安装记录重建锁，跳过业务表探测", async () => {
+    vi.mocked(Client.prototype.connect).mockResolvedValue(undefined);
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ records: true, orgs: true }] })
+      .mockResolvedValueOnce({ rows: [{ installed_at: new Date(), project_version: "1.2.0" }] });
+    vi.spyOn(Client.prototype, "query").mockImplementation(query);
+    expect(await readSnapshot(options)).toMatchObject({ source: "database", projectVersion: "1.2.0" });
+    expect(await readSnapshot(options)).toMatchObject({ source: "lock", projectVersion: "1.2.0" });
+    expect(Client.prototype.connect).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("空库可安装，有业务数据的旧实例自动接管", async () => {
+    vi.mocked(Client.prototype.connect).mockResolvedValue(undefined);
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ records: false, orgs: false }] })
+      .mockResolvedValueOnce({ rows: [{ records: false, orgs: true }] })
+      .mockResolvedValueOnce({ rows: [{ installed: true }] });
+    vi.spyOn(Client.prototype, "query").mockImplementation(query);
+    expect(await readSnapshot(options)).toMatchObject({ state: "UNINSTALLED" });
+    expect(await readSnapshot(options)).toMatchObject({ state: "INSTALLED", source: "adopted" });
+    expect(Client.prototype.connect).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
   });
 });
 

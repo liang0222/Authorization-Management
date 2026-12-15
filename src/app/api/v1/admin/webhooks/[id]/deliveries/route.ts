@@ -67,7 +67,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       attemptCount: row.attempt_count,
       responseStatus: row.response_status,
       lastError: row.last_error,
-      nextAttemptAt: row.next_attempt_at?.toISOString() ?? null,
+      nextAttemptAt: row.status === "pending" ? row.next_attempt_at?.toISOString() ?? null : null,
       createdAt: row.created_at.toISOString(),
       deliveredAt: row.delivered_at?.toISOString() ?? null,
     }));

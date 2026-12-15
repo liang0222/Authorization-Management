@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -129,44 +129,37 @@ export function PlanFormDialog({
   onSaved: () => void;
 }) {
   const isEdit = Boolean(initial?.id);
-  const [form, setForm] = useState<PlanFormState>(DEFAULTS);
+  const [form, setForm] = useState<PlanFormState>(() => {
+    if (!initial) return DEFAULTS;
+    return {
+      productId: initial.productId,
+      code: initial.code,
+      name: initial.name,
+      description: initial.description ?? "",
+      unit: initial.unit,
+      value: initial.value,
+      startPolicy: initial.startPolicy,
+      activationDeadlineDays: String(initial.activationDeadlineDays ?? ""),
+      maxDevices: initial.maxDevices,
+      maxActivationCount: String(initial.maxActivationCount ?? ""),
+      maxSubjects: String(initial.maxSubjects ?? ""),
+      refundActivationOnRelease: initial.refundActivationOnRelease,
+      offlineAllowed: initial.offlineAllowed,
+      offlineGraceSeconds: initial.offlineGraceSeconds,
+      features: initial.featureOverrides ?? {},
+      status: initial.status,
+    };
+  });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    if (!open) return;
-    if (initial) {
-      setForm({
-        productId: initial.productId,
-        code: initial.code,
-        name: initial.name,
-        description: initial.description ?? "",
-        unit: initial.unit,
-        value: initial.value,
-        startPolicy: initial.startPolicy,
-        activationDeadlineDays: initial.activationDeadlineDays === null ? "" : String(initial.activationDeadlineDays),
-        maxDevices: initial.maxDevices,
-        maxActivationCount: initial.maxActivationCount === null ? "" : String(initial.maxActivationCount),
-        maxSubjects: initial.maxSubjects === null ? "" : String(initial.maxSubjects),
-        refundActivationOnRelease: initial.refundActivationOnRelease,
-        offlineAllowed: initial.offlineAllowed,
-        offlineGraceSeconds: initial.offlineGraceSeconds,
-        features: initial.featureOverrides ?? {},
-        status: initial.status,
-      });
-    } else {
-      setForm({ ...DEFAULTS, productId: lookups?.products[0]?.id ?? "" });
-    }
-    setError(null);
-    setFieldErrors({});
-  }, [open, initial, lookups]);
-
   const patch = (next: Partial<PlanFormState>) => setForm((prev) => ({ ...prev, ...next }));
 
+  const productId = form.productId || lookups?.products[0]?.id || "";
   const productFeatures = useMemo(
-    () => (lookups?.features ?? []).filter((feature) => feature.productId === form.productId),
-    [lookups, form.productId],
+    () => (lookups?.features ?? []).filter((feature) => feature.productId === productId),
+    [lookups, productId],
   );
 
   const presetKey = DURATION_PRESETS.find((preset) => preset.unit === form.unit && preset.value === form.value)?.key;
@@ -185,7 +178,7 @@ export function PlanFormDialog({
         }));
 
       const body = {
-        productId: form.productId,
+        productId,
         code: form.code.trim(),
         name: form.name.trim(),
         description: form.description.trim() || undefined,
@@ -235,7 +228,7 @@ export function PlanFormDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <FormField label="所属产品" required error={fieldErrors.productId} hint={isEdit ? "套餐创建后不可更换产品。" : undefined}>
               <Select
-                value={form.productId}
+                value={productId}
                 onValueChange={(value) => patch({ productId: value, features: {} })}
                 disabled={isEdit}
               >

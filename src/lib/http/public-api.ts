@@ -2,9 +2,38 @@ import type { NextRequest } from "next/server";
 import { ApiError, requestMeta, toErrorResponse } from "@/lib/http/api";
 import { recordVerification } from "@/lib/domain/audit";
 import { resolvePublicClient, type PublicClient } from "@/lib/services/activations";
+import { openSecret, sealSecret } from "@/lib/auth/secretbox";
 import { sha256, bytesEqual, toPrismaBytes } from "@/lib/auth/totp";
 import { prisma } from "@/lib/db";
 import { enforceRateLimit, ruleForRoute } from "@/lib/services/rate-limit-store";
+
+const IDEMPOTENCY_RESPONSE_ENVELOPE = "__idempotency_response_v1";
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60_000;
+
+function sealIdempotencyResponse(body: unknown) {
+  return { [IDEMPOTENCY_RESPONSE_ENVELOPE]: sealSecret(JSON.stringify(body)) };
+}
+
+function openIdempotencyResponse(body: unknown): unknown {
+  if (body && typeof body === "object" && !Array.isArray(body)) {
+    const record = body as Record<string, unknown>;
+    const entries = Object.entries(record);
+    if (entries.length === 1 && entries[0][0] === IDEMPOTENCY_RESPONSE_ENVELOPE) {
+      if (typeof entries[0][1] !== "string") {
+        throw new ApiError(500, "INTERNAL_ERROR", "幂等响应无法恢复");
+      }
+      try {
+        return JSON.parse(openSecret(entries[0][1]));
+      } catch {
+        throw new ApiError(500, "INTERNAL_ERROR", "幂等响应无法恢复");
+      }
+    }
+  }
+
+  // Older unexpired rows store the original plain JSON body. Keep them readable
+  // until their recorded expiry while the scheduled cleanup removes expired rows.
+  return body;
+}
 
 /**
  * 公开客户端 API 的统一入口：
@@ -84,12 +113,15 @@ export async function withIdempotency(
   scope: string,
   rawBody: string,
   handler: () => Promise<Response>,
+  requestBinding?: string | null,
 ): Promise<Response> {
   const key = req.headers.get("idempotency-key");
   if (!key || key.length < 8) {
     throw new ApiError(400, "INVALID_REQUEST", "写操作必须提供 Idempotency-Key（≥8 字符）");
   }
-  const requestHash = sha256(rawBody);
+  const requestHash = requestBinding === undefined
+    ? sha256(rawBody)
+    : sha256(JSON.stringify([rawBody, requestBinding ?? ""]));
   const existing = await prisma.idempotency_records.findUnique({
     where: {
       product_id_scope_idempotency_key: {
@@ -100,18 +132,30 @@ export async function withIdempotency(
     },
   });
   if (existing) {
-    if (!bytesEqual(existing.request_hash, requestHash)) {
-      throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "相同幂等键但请求体不同");
-    }
-    if (existing.response_body && existing.response_status) {
-      return Response.json(existing.response_body, {
-        status: existing.response_status,
-        headers: {
-          "x-request-id": (existing.response_body as { request_id?: string }).request_id ?? "replayed",
-          "x-idempotent-replay": "true",
-          "cache-control": "no-store",
-        },
+    const now = new Date();
+    if (existing.expires_at.getTime() <= now.getTime()) {
+      await prisma.idempotency_records.deleteMany({
+        where: { id: existing.id, expires_at: { lte: now } },
       });
+    } else {
+      if (!bytesEqual(existing.request_hash, requestHash)) {
+        throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "相同幂等键但请求体不同");
+      }
+      if (existing.response_body && existing.response_status) {
+        const body = openIdempotencyResponse(existing.response_body);
+        const requestId =
+          body && typeof body === "object" && "request_id" in body && typeof body.request_id === "string"
+            ? body.request_id
+            : "replayed";
+        return Response.json(body, {
+          status: existing.response_status,
+          headers: {
+            "x-request-id": requestId,
+            "x-idempotent-replay": "true",
+            "cache-control": "no-store",
+          },
+        });
+      }
     }
   }
 
@@ -126,8 +170,8 @@ export async function withIdempotency(
         idempotency_key: key,
         request_hash: toPrismaBytes(requestHash),
         response_status: response.status,
-        response_body: body as never,
-        expires_at: new Date(Date.now() + 24 * 60 * 60_000),
+        response_body: sealIdempotencyResponse(body) as never,
+        expires_at: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
       },
     });
   }

@@ -9,10 +9,10 @@ import { DocsShell } from "@/components/developers/docs-shell";
  */
 export const metadata: Metadata = {
   title: {
-    default: "开发者文档 · 子铭",
+    default: "软件授权 API 接入指南 · 子铭开发者文档",
     template: "%s · 子铭开发者文档",
   },
-  description: "子铭软件授权 API v1 的公开接入文档：激活、心跳、权限、Webhook 与错误处理。",
+  description: "为桌面软件、浏览器扩展、小程序和网站接入授权码激活、设备绑定、心跳续期和功能权限校验，提供六种语言示例与 OpenAPI 契约。",
   robots: { index: true, follow: true },
 };
 

@@ -4,6 +4,7 @@ import { ApiError, okResponse } from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
 import { prisma } from "@/lib/db";
 import { computeEffectiveState } from "@/lib/domain/effective-status";
+import { assertActivationTokenBinding } from "@/lib/services/activations";
 
 /**
  * GET /api/v1/activations/{activation_id}（规格 4.5）：查询当前激活状态。
@@ -27,9 +28,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ activation_
       );
     }
     const token = verification.payload;
-    if (token.pid !== client.productId) {
-      throw new ApiError(422, "PRODUCT_MISMATCH", "令牌与客户端标识不匹配");
-    }
+    await assertActivationTokenBinding(client, token, { scope: "entitlements:read", requireCurrent: false });
     if (token.aid !== activationId) {
       throw new ApiError(403, "FORBIDDEN", "令牌只能查询自身所属的激活");
     }

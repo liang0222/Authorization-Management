@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { config } from "@/lib/config";
+import { docsPageviews } from "@/lib/developers/pageviews";
 
 /**
  * GET /metrics —— Prometheus 文本格式（规格 18.2）。
@@ -78,6 +79,12 @@ export async function GET(request: Request) {
   metric("licensing_licenses_total", "Non-deleted licenses", "gauge", Number(c?.licenses ?? 0));
   metric("licensing_activations_active", "Active activations", "gauge", Number(c?.active_activations ?? 0));
   metric("licensing_devices_total", "Registered devices", "gauge", Number(c?.devices ?? 0));
+
+  lines.push("# HELP licensing_docs_pageviews_total Visible public documentation page views since process start");
+  lines.push("# TYPE licensing_docs_pageviews_total counter");
+  for (const [page, count] of docsPageviews) {
+    lines.push(`licensing_docs_pageviews_total{env="${config.deploymentEnv}",page="${page}"} ${count}`);
+  }
 
   lines.push("# HELP licensing_webhook_deliveries Webhook deliveries by status");
   lines.push("# TYPE licensing_webhook_deliveries gauge");

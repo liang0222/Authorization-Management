@@ -37,15 +37,17 @@
 
 上线前逐条确认（对应规格 17 / 24）：
 
-1. `.env` 里 `SESSION_SECRET`、`SECRETBOX_KEY`、`LICENSE_HMAC_PEPPER`、`BACKUP_ENCRYPTION_KEY`
-   全部替换为随机值，且三把密钥互相独立；`DEV_MAIL_SINK=false`；`SIGNING_KEY_DIR` 不是 `.keys`。
+1. 生产环境配置文件中的 `SESSION_SECRET`、`SECRETBOX_KEY`、`LICENSE_HMAC_PEPPER`、`BACKUP_ENCRYPTION_KEY`
+   全部替换为随机值，且四把密钥互相独立；`DEV_MAIL_SINK=false`；`SIGNING_KEY_DIR` 不是 `.keys`。配置变量见根目录的 `server.env.template`。
    不满足时进程会拒绝启动，这是故意的。
-2. 数据库与 Redis 只监听回环或内网，不暴露公网。
+2. PostgreSQL 只监听回环或可信内网，不暴露公网。
 3. 反向代理启用 HTTPS 与 HSTS；Cookie 的 `Secure` 属性依赖 `APP_BASE_URL` 的协议。
 4. `/metrics` 只对内网监控开放（应用层 Bearer 令牌 + 反代层 deny）。
 5. 管理员账号开启 MFA；高权限账号必须开启。
 6. Webhook 端点只配置可信域名；出站请求已强制 SSRF 校验，但域名本身被攻陷不在防护范围内。
-7. 签名私钥与备份解密密钥在服务器之外保留离线副本（见 `docs/v15-runbook.md` §5）。
+7. 签名私钥与备份解密密钥在服务器之外保留离线副本（见
+   [`docs/SERVER-RESTORE.md`](docs/SERVER-RESTORE.md) 与
+   [`docs/DEPLOYMENT-TUTORIAL.md`](docs/DEPLOYMENT-TUTORIAL.md) 第 7 节）。
 
 ## 依赖漏洞
 
@@ -54,8 +56,7 @@ npm audit --omit=dev        # 生产依赖
 npm audit                   # 含开发依赖
 ```
 
-历史上 `npm ci` 报告的 21 条告警集中在开发依赖（构建期工具链），升级策略见
-`docs/operations.md` §3。
+截至 2026-12-16，当前锁文件的 `npm audit` 与 `npm audit --omit=dev` 均为 0 条漏洞。依赖升级后应重新运行这两项检查，升级策略见 `docs/operations.md` §3。
 
 ## 审计日志
 

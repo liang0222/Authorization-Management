@@ -4,7 +4,10 @@ import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 import { ERROR_STATUS } from "@/lib/http/api";
 
-export const metadata: Metadata = { title: "错误码" };
+export const metadata: Metadata = {
+  title: "软件授权 API 错误码与处理方法",
+  description: "按错误码排查授权过期、设备数量超限和激活失败，区分可以重试的请求与需要用户操作的情况。",
+};
 
 /**
  * 每个错误码的「人话解释」与「该怎么做」。

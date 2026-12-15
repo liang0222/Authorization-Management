@@ -2,16 +2,17 @@
 
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, Inbox, RefreshCw, RotateCcw, Send, ShieldAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, useListQuery } from "@/components/app/list-query";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { DeliveryStatusBadge, HttpStatusBadge, ToneBadge } from "@/components/app/status-badge";
@@ -64,8 +65,8 @@ const DELIVERY_STATUSES = [
 ];
 
 function DeliveriesInner() {
-  const params = useSearchParams();
-  const pathname = usePathname();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const router = useRouter();
   const routeParams = useParams<{ id: string }>();
   const id = routeParams?.id;
@@ -75,12 +76,8 @@ function DeliveriesInner() {
   const canWrite = hasPermission("webhook:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const status = params.get("status") ?? "";
 
-  const [search, setSearch] = useState(q);
   const [replaying, setReplaying] = useState<DeliveryRow | null>(null);
   const [testing, setTesting] = useState(false);
 
@@ -88,13 +85,6 @@ function DeliveriesInner() {
   const { data, error, isLoading, isRefreshing, refresh } = useResource<DeliveriesResponse>(
     canRead && id ? `/api/v1/admin/webhooks/${id}/deliveries${query}` : null,
   );
-
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
 
   /**
    * 发送测试事件：让端点立刻收到一条 webhook.test。
@@ -128,22 +118,11 @@ function DeliveriesInner() {
     refresh();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (status) {
     chips.push({
       label: "状态",
       value: DELIVERY_STATUSES.find((item) => item.value === status)?.label ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -244,7 +223,7 @@ function DeliveriesInner() {
         width: "80px",
       },
     ],
-    [canWrite, session?.organization.timezone],
+    [canWrite, session?.organization, setReplaying],
   );
 
   const endpoint = data?.endpoint;
@@ -300,44 +279,18 @@ function DeliveriesInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按事件类型或 event_id 搜索…"
           chips={chips}
-          onReset={() => {
-            setSearch("");
-            router.replace(pathname, { scroll: false });
-          }}
+          onReset={resetFilters}
           filters={
-            <Select
-              value={status || "all"}
-              onValueChange={(value) =>
-                updateParams((next) => {
-                  if (value === "all") next.delete("status");
-                  else next.set("status", value);
-                  next.set("page", "1");
-                })
-              }
-            >
-              <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按投递状态筛选">
-                <SelectValue placeholder="全部状态" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部状态</SelectItem>
-                {DELIVERY_STATUSES.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <FilterSelect name="status" label="按投递状态筛选" allLabel="全部状态" width="w-[150px]">
+              {DELIVERY_STATUSES.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </FilterSelect>
           }
         />
 
@@ -380,10 +333,7 @@ function DeliveriesInner() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => {
-                          setSearch("");
-                          router.replace(pathname, { scroll: false });
-                        }}
+                        onClick={resetFilters}
                       >
                         <X className="size-3.5" /> 清空筛选
                       </Button>
@@ -393,20 +343,7 @@ function DeliveriesInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

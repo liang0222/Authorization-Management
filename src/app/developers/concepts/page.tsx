@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection, ParamsTable } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "核心概念" };
+export const metadata: Metadata = {
+  title: "软件授权、设备绑定与有效状态",
+  description: "了解许可起算日、续费周期、设备数量限制和九种有效状态的判定顺序，查看分页与令牌使用规则。",
+};
 
 export default function ConceptsPage() {
   return (

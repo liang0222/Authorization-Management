@@ -134,6 +134,8 @@ export function isBlockedAddress(ip: string): boolean {
 export interface OutboundUrlPolicy {
   /** 允许 http 协议（仅开发环境对回环地址开放）。 */
   allowHttpLoopback: boolean;
+  /** 备份调用方完成明文双确认后显式放行公网 HTTP；不豁免地址检查。 */
+  allowHttp?: boolean;
 }
 
 export type OutboundUrlProblem =
@@ -193,14 +195,14 @@ export function checkOutboundUrl(raw: string, policy: OutboundUrlPolicy): Outbou
     // 地址判断放在协议判断之前：`http://10.0.0.5` 报「内网地址」比报
     // 「必须是 https」更准确，也避免调用方误以为是证书/协议配置问题。
     if (isBlockedAddress(hostname)) return "blocked_address";
-    if (!isHttps) return "unsupported_protocol";
+    if (!isHttps && !policy.allowHttp) return "unsupported_protocol";
     return null;
   }
 
   // 单标签主机名只能靠内网 DNS 解析，公网回调不该出现。
   // 同样放在协议判断之前，保证 `http://metadata` 得到的是「内网」而不是协议提示。
   if (!hostname.includes(".")) return "blocked_address";
-  if (isHttp) return "unsupported_protocol";
+  if (isHttp && !policy.allowHttp) return "unsupported_protocol";
 
   return null;
 }
@@ -238,9 +240,10 @@ export function safeLookup(policy: OutboundUrlPolicy) {
     options: LookupOptions,
     callback: LookupCallback,
   ): void {
-    // `family` 在实际调用里是数字，但 Node 的类型声明允许 "IPv4"/"IPv6" 字符串。
-    const family = typeof options.family === "number" ? options.family : 0;
-    dnsLookup(hostname, { all: true, family }, (error, addresses) => {
+    // 先校验跨地址族的全部答案，之后再满足 socket 的 family 约束。
+    const family = options.family === 4 || options.family === "IPv4" ? 4 :
+      options.family === 6 || options.family === "IPv6" ? 6 : 0;
+    dnsLookup(hostname, { all: true, family: 0 }, (error, addresses) => {
       if (error) {
         callback(error, "");
         return;
@@ -253,7 +256,7 @@ export function safeLookup(policy: OutboundUrlPolicy) {
         return;
       }
       for (const entry of list) {
-        const allowLoopback = policy.allowHttpLoopback && isLoopbackHostname(hostname);
+        const allowLoopback = policy.allowHttpLoopback && isLoopbackHostname(hostname) && isLoopbackAddress(entry.address);
         if (isBlockedAddress(entry.address) && !allowLoopback) {
           const err: NodeJS.ErrnoException = new Error(
             `拒绝连接到非公网地址 ${entry.address}（SSRF 防护）`,
@@ -263,8 +266,15 @@ export function safeLookup(policy: OutboundUrlPolicy) {
           return;
         }
       }
-      if (options.all) (callback as unknown as (e: null, a: LookupAddress[]) => void)(null, list);
-      else (callback as unknown as (e: null, a: string, f: number) => void)(null, list[0].address, list[0].family);
+      const selected = family === 0 ? list : list.filter((entry) => entry.family === family);
+      if (selected.length === 0) {
+        const err: NodeJS.ErrnoException = new Error(`主机 ${hostname} 没有 IPv${family} 地址`);
+        err.code = "ENOTFOUND";
+        callback(err, "");
+        return;
+      }
+      if (options.all) (callback as unknown as (e: null, a: LookupAddress[]) => void)(null, selected);
+      else (callback as unknown as (e: null, a: string, f: number) => void)(null, selected[0].address, selected[0].family);
     });
   };
 }

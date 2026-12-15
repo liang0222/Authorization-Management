@@ -79,9 +79,25 @@ export async function rotateRefreshToken(
   tx: Tx,
   input: { token: string; organizationId: string; ttlSeconds: number },
 ): Promise<RotateOutcome> {
-  const row = await tx.activation_refresh_tokens.findUnique({
+  const existing = await tx.activation_refresh_tokens.findUnique({
     where: { token_hash: hashRefreshToken(input.token) },
   });
+  if (!existing || existing.organization_id !== input.organizationId) {
+    return { ok: false, reason: "invalid", activationId: null };
+  }
+
+  // 重读并锁住数据库行。两个事务同时收到同一 token 时，第二个事务会等待第一个提交，
+  // 随后看到已更新的 used_at 并进入重放吊销分支。
+  const lockedRows = await tx.$queryRaw<Array<Pick<
+    typeof existing,
+    "id" | "organization_id" | "activation_id" | "token_family_id" | "expires_at" | "used_at" | "revoked_at"
+  >>>`
+    SELECT id, organization_id, activation_id, token_family_id, expires_at, used_at, revoked_at
+    FROM activation_refresh_tokens
+    WHERE id = ${existing.id}::uuid
+    FOR UPDATE
+  `;
+  const row = lockedRows[0];
   if (!row || row.organization_id !== input.organizationId) {
     return { ok: false, reason: "invalid", activationId: null };
   }

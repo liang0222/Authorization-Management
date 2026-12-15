@@ -1,6 +1,4 @@
 import { config, productionSafetyIssues } from "@/lib/config";
-import { backgroundWorkersAllowed, startBackgroundWorkers } from "@/lib/background";
-import { demoAccountBootCheck, findDemoAccountIssues } from "@/lib/demo-accounts";
 
 /**
  * 服务端启动钩子。
@@ -60,6 +58,7 @@ export function bootMustFail(issues: string[]): boolean {
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
 
+  const { demoAccountBootCheck, findDemoAccountIssues } = await import("@/lib/demo-accounts");
   const issues = bootSafetyIssues();
 
   /**
@@ -85,7 +84,8 @@ export async function register() {
        * 再显式 `process.exit(1)`——语义上就是「启动失败」，只是绕开了 Next 的吞异常。
        */
       console.error(message);
-      process.exit(1);
+      const { exit } = await import("node:process");
+      exit(1);
     }
     console.warn(`${header}\n- ${issues.join("\n- ")}`);
   } else {
@@ -101,6 +101,7 @@ export async function register() {
    * 但判据换成「库连得上 + 这两张表在不在」，与 installer 是否 adopted / INSTALLED 无关。
    * 表跑起来之后重启即自动拉起，不需要安装器再回头调用 `startBackgroundWorkers()`。
    */
+  const { backgroundWorkersAllowed, startBackgroundWorkers } = await import("@/lib/background");
   const workers = await backgroundWorkersAllowed();
   if (!workers.allowed) {
     console.log(`[boot] 后台任务未启动：${workers.detail}`);

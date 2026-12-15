@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { encryptBackup, sha256Hex } from "./crypto";
-import { pgDump, restoreIntoScratch } from "./pg";
+import { pgDump, restoreEnvironment, restoreIntoScratch } from "./pg";
 import { writeStagingFile, readStagingFile } from "./dump";
 import { createAdapter, type AdapterRow } from "./factory";
 import { evaluateInsecureHttpTarget } from "./insecure-http";
@@ -70,6 +70,7 @@ interface TargetPlan {
   priority: number;
   isRequired: boolean;
   row: AdapterRow;
+  enabled: boolean;
 }
 
 async function loadTargets(input: RunBackupInput, policyId: string | null): Promise<TargetPlan[]> {
@@ -80,9 +81,9 @@ async function loadTargets(input: RunBackupInput, policyId: string | null): Prom
       orderBy: [{ priority: "asc" }],
     });
     return links
-      .filter((link) => link.backup_storage_destinations.enabled)
       .map((link) => ({
         destinationId: link.destination_id,
+        enabled: link.backup_storage_destinations.enabled,
         name: link.backup_storage_destinations.name,
         priority: link.priority,
         isRequired: link.is_required,
@@ -96,6 +97,7 @@ async function loadTargets(input: RunBackupInput, policyId: string | null): Prom
   });
   return destinations.map((row) => ({
     destinationId: row.id,
+    enabled: row.enabled,
     name: row.name,
     priority: row.priority,
     isRequired: row.is_required,
@@ -129,8 +131,8 @@ export function decideJobStatus(
 
   const need = requiredSuccessCount ?? Math.max(1, Math.ceil(results.length / 2));
   const okCount = results.filter((item) => item.ok).length;
-  if (okCount === results.length) return "succeeded";
-  return okCount >= need ? "partial" : "failed";
+  if (okCount < need || okCount === 0) return "failed";
+  return okCount === results.length ? "succeeded" : "partial";
 }
 
 /**
@@ -162,6 +164,8 @@ async function uploadToTarget(
       organization_id: organizationId,
       job_id: jobId,
       destination_id: plan.destinationId,
+      policy_priority: plan.priority,
+      policy_required: plan.isRequired,
       status: "uploading",
     },
   });
@@ -254,7 +258,7 @@ async function uploadToTarget(
  * 但也不能静默用明文发出去。所以：该目标 `skipped` 且写明原因，整次作业降级，
  * 别的合规目标照常完成 —— 既逼着迁移，又不中断备份。
  */
-async function skipInsecureTarget(
+async function skipTarget(
   jobId: string,
   organizationId: string,
   plan: TargetPlan,
@@ -265,12 +269,27 @@ async function skipInsecureTarget(
       organization_id: organizationId,
       job_id: jobId,
       destination_id: plan.destinationId,
+      policy_priority: plan.priority,
+      policy_required: plan.isRequired,
       status: "skipped",
-      error_code: "INSECURE_HTTP_NOT_CONFIRMED",
+      error_code: plan.enabled ? "INSECURE_HTTP_NOT_CONFIRMED" : "DESTINATION_DISABLED",
       error_message: reason.slice(0, 400),
     },
   });
-  console.warn("[backup] 跳过明文 http 目标（未完成双重确认）", { destination: plan.name, reason });
+  console.warn("[backup] 跳过存储目标", { destination: plan.name, reason });
+}
+
+/** 用同一个只读快照生成导出文件和对账计数，避免备份期间的写入造成误报。 */
+async function dumpWithCounts() {
+  return prisma.$transaction(async (tx) => {
+    const [counts] = await tx.$queryRaw<Array<{ snapshot: string; tables: number; licenses: bigint }>>`
+      SELECT pg_export_snapshot() AS snapshot,
+             (SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public') AS tables,
+             (SELECT count(*) FROM licenses) AS licenses
+    `;
+    const dump = await pgDump(counts.snapshot);
+    return { buffer: dump.buffer, tables: counts.tables, licenses: counts.licenses };
+  }, { isolationLevel: "RepeatableRead", timeout: 660_000 });
 }
 
 export async function runBackup(input: RunBackupInput): Promise<RunBackupResult> {
@@ -282,7 +301,7 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
   const plans = (await loadTargets(input, policyId)).filter((plan) =>
     input.onlyDestinationId ? plan.destinationId === input.onlyDestinationId : true,
   );
-  if (plans.length === 0) {
+  if (!plans.some((plan) => plan.enabled)) {
     throw new Error("没有可用的备份目标：请先在「存储目标」里添加并启用至少一个目标");
   }
 
@@ -291,6 +310,8 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
     data: {
       organization_id: input.organizationId,
       policy_id: policyId,
+      target_mode: policy?.target_mode ?? "all_required",
+      required_success_count: policy?.required_success_count ?? null,
       backup_id: backupId,
       status: "running",
       trigger: input.trigger ?? "manual",
@@ -301,7 +322,7 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
 
   const targetResults: RunBackupResult["targets"] = [];
   try {
-    const dump = await pgDump();
+    const dump = await dumpWithCounts();
     const encrypted = encryptBackup(dump.buffer);
     const staging = await writeStagingFile(backupId, encrypted.body);
 
@@ -311,23 +332,25 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
         size_bytes: BigInt(staging.sizeBytes),
         local_path: staging.path,
         manifest_sha256: encrypted.sha256,
+        snapshot_tables: dump.tables,
+        snapshot_licenses: dump.licenses,
       },
     });
 
     const outcomes: Array<{ isRequired: boolean; ok: boolean; priority: number }> = [];
-    const skipped: Array<{ name: string; reason: string }> = [];
+    const skipped: Array<{ name: string; reason: string; insecure: boolean }> = [];
     for (const plan of plans) {
       const guard = evaluateInsecureHttpTarget({
         deploymentEnv: config.deploymentEnv,
         endpointUrl: plan.row.endpoint_url,
         tlsVerify: plan.row.tls_verify,
       });
-      if (!guard.allowed) {
-        const reason = guard.reason ?? "明文 http 备份目标未完成双重确认";
-        await skipInsecureTarget(job.id, input.organizationId, plan, reason);
+      if (!plan.enabled || !guard.allowed) {
+        const reason = plan.enabled ? guard.reason ?? "明文 http 备份目标未完成双重确认" : "目标已禁用";
+        await skipTarget(job.id, input.organizationId, plan, reason);
         outcomes.push({ isRequired: plan.isRequired, ok: false, priority: plan.priority });
         targetResults.push({ destinationId: plan.destinationId, name: plan.name, status: "skipped", error: reason });
-        skipped.push({ name: plan.name, reason });
+        skipped.push({ name: plan.name, reason, insecure: plan.enabled });
         continue;
       }
       const result = await uploadToTarget(job.id, input.organizationId, plan, backupId, encrypted.body, encrypted.sha256);
@@ -351,17 +374,18 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
     const status = skipped.length > 0 && decided !== "failed" ? "degraded" : decided;
     const skipMessage =
       skipped.length > 0
-        ? `已跳过 ${skipped.length} 个明文 http 目标（未完成双重确认）：${skipped
+        ? `已跳过 ${skipped.length} 个存储目标：${skipped
             .map((item) => `${item.name}（${item.reason}）`)
             .join("; ")}`.slice(0, 1000)
         : null;
 
+    const insecureSkip = skipped.filter((item) => item.insecure).length;
     await prisma.backup_jobs.update({
       where: { id: job.id },
       data: {
         status,
         finished_at: new Date(),
-        ...(skipMessage ? { error_code: "BACKUP_TARGET_INSECURE_SKIPPED", error_message: skipMessage } : {}),
+        ...(skipMessage ? { error_code: insecureSkip ? "BACKUP_TARGET_INSECURE_SKIPPED" : "DESTINATION_DISABLED", error_message: skipMessage } : {}),
       },
     });
 
@@ -377,7 +401,7 @@ export async function runBackup(input: RunBackupInput): Promise<RunBackupResult>
         status,
         size_bytes: staging.sizeBytes,
         targets: plans.length,
-        skipped_insecure: skipped.length,
+        skipped_insecure: insecureSkip,
       },
     });
 
@@ -456,7 +480,7 @@ export async function runRestoreTest(jobId: string, organizationId: string, user
       organization_id: organizationId,
       job_id: job.id,
       status: "running",
-      test_environment: "isolated-container-db",
+      test_environment: restoreEnvironment(),
       started_at: new Date(),
       created_by: userId,
     },
@@ -465,18 +489,16 @@ export async function runRestoreTest(jobId: string, organizationId: string, user
   const startedAt = Date.now();
   try {
     const encrypted = await readStagingFile(job.local_path);
+    if (job.manifest_sha256 && sha256Hex(encrypted) !== job.manifest_sha256) {
+      throw new Error("备份文件与作业的 SHA-256 不符，已停止演练");
+    }
     const { decryptBackup } = await import("./crypto");
     const dump = decryptBackup(encrypted);
 
-    const [tableRows, licenseRows] = await Promise.all([
-      prisma.$queryRaw<Array<{ count: bigint }>>`select count(*)::bigint as count from information_schema.tables where table_schema = 'public'`,
-      prisma.licenses.count(),
-    ]);
-
-    const outcome = await restoreIntoScratch(dump, {
-      tables: Number(tableRows[0]?.count ?? 0),
-      licenses: licenseRows,
-    });
+    const expected = job.snapshot_tables !== null && job.snapshot_licenses !== null
+      ? { tables: job.snapshot_tables, licenses: Number(job.snapshot_licenses) }
+      : null;
+    const outcome = await restoreIntoScratch(dump, expected);
 
     await prisma.backup_restore_tests.update({
       where: { id: record.id },
@@ -533,6 +555,10 @@ export async function retryJobTarget(
   });
   if (!target) throw new Error("备份目标记录不存在");
   if (target.status === "verified") throw new Error("该目标已校验通过，无需重传");
+  if (!target.backup_storage_destinations.enabled) throw new Error("请先启用备份目标再重传");
+  if (job.status === "running" || !["failed", "skipped"].includes(target.status)) {
+    throw new Error("该目标仍在处理，请等待本轮备份结束");
+  }
 
   const body = await readStagingFile(job.local_path);
   const sha256 = sha256Hex(body);
@@ -544,10 +570,11 @@ export async function retryJobTarget(
   const remotePath = backupObjectKey(row.remote_prefix, job.backup_id);
   const adapter = await createAdapter(row, organizationId);
 
-  await prisma.backup_job_targets.update({
-    where: { id: target.id },
+  const claim = await prisma.backup_job_targets.updateMany({
+    where: { id: target.id, status: target.status, retry_count: target.retry_count },
     data: { status: "uploading", error_code: null, error_message: null, retry_count: { increment: 1 } },
   });
+  if (!claim.count) throw new Error("该目标状态已更新，请刷新后查看");
 
   let reuploaded = false;
   try {
@@ -607,24 +634,46 @@ export async function retryJobTarget(
   }
 }
 
-/** 目标状态变化后重算作业总状态（策略取自所属策略，没有策略时按 all_required）。 */
+/** 重试沿用备份时的策略。旧记录优先取关联策略，最后回退到目标的默认配置。 */
 async function refreshJobStatus(jobId: string, organizationId: string): Promise<void> {
-  const job = await prisma.backup_jobs.findFirst({
-    where: { id: jobId, organization_id: organizationId },
-    include: { backup_job_targets: true, backup_policies: true },
+  await prisma.$transaction(async (tx) => {
+    // 不同目标可以并行上传，对同一作业的最终判定按顺序执行。
+    await tx.$queryRaw`SELECT id FROM backup_jobs WHERE id = ${jobId}::uuid AND organization_id = ${organizationId}::uuid FOR UPDATE`;
+    const job = await tx.backup_jobs.findFirst({
+      where: { id: jobId, organization_id: organizationId },
+      include: {
+        backup_job_targets: {
+          include: { backup_storage_destinations: { select: { priority: true, is_required: true } } },
+        },
+        backup_policies: { include: { backup_policy_targets: true } },
+      },
+    });
+    if (!job?.backup_job_targets.length) return;
+    const policy = job.backup_policies;
+    const outcomes = job.backup_job_targets.map((item) => {
+      const link = policy?.backup_policy_targets.find((target) => target.destination_id === item.destination_id);
+      const defaults = link ?? item.backup_storage_destinations;
+      return {
+        isRequired: item.policy_required ?? defaults.is_required,
+        priority: item.policy_priority ?? defaults.priority,
+        ok: item.status === "verified",
+      };
+    });
+    const decided = decideJobStatus(
+      job.target_mode ?? policy?.target_mode ?? "all_required",
+      outcomes,
+      job.target_mode ? job.required_success_count : policy?.required_success_count,
+    );
+    const skipped = job.backup_job_targets.filter((item) => item.status === "skipped");
+    const insecure = skipped.some((item) => item.error_code === "INSECURE_HTTP_NOT_CONFIRMED");
+    const status = skipped.length && decided !== "failed" ? "degraded" : decided;
+    await tx.backup_jobs.update({
+      where: { id: job.id },
+      data: {
+        status,
+        error_code: skipped.length ? (insecure ? "BACKUP_TARGET_INSECURE_SKIPPED" : "DESTINATION_DISABLED") : null,
+        error_message: skipped.length ? skipped.map((item) => item.error_message).join("；").slice(0, 1000) : null,
+      },
+    });
   });
-  if (!job) return;
-  if (job.backup_job_targets.length === 0) return;
-
-  const outcomes = job.backup_job_targets.map((item) => ({
-    isRequired: true,
-    ok: item.status === "verified",
-    priority: 100,
-  }));
-  const status = decideJobStatus(
-    (job.backup_policies?.target_mode ?? "all_required") as "all_required" | "primary_then_fallback" | "quorum",
-    outcomes,
-    job.backup_policies?.required_success_count ?? null,
-  );
-  await prisma.backup_jobs.update({ where: { id: job.id }, data: { status } });
 }

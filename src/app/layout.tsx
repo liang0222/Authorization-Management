@@ -19,6 +19,7 @@ export const metadata: Metadata = {
     template: "%s · 子铭",
   },
   description: "面向 EXE、浏览器插件、小程序与网站后端的统一软件授权管理平台",
+  robots: { index: false, follow: false },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

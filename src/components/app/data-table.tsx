@@ -116,6 +116,7 @@ export function DataTable<T>({
               <TableHead className="w-10 pl-3">
                 <Checkbox
                   aria-label="全选当前页"
+                  disabled={loading}
                   checked={allSelected ? true : someSelected ? "indeterminate" : false}
                   onCheckedChange={toggleAll}
                 />
@@ -171,7 +172,7 @@ export function DataTable<T>({
                 onClick={() => onRowClick?.(row)}
                 tabIndex={onRowClick ? 0 : undefined}
                 onKeyDown={(event) => {
-                  if (onRowClick && (event.key === "Enter" || event.key === " ")) {
+                  if (event.target === event.currentTarget && onRowClick && (event.key === "Enter" || event.key === " ")) {
                     event.preventDefault();
                     onRowClick(row);
                   }
@@ -181,6 +182,7 @@ export function DataTable<T>({
                   <TableCell className="pl-3" onClick={(event) => event.stopPropagation()}>
                     <Checkbox
                       aria-label={`选择第 ${index + 1} 行`}
+                      disabled={loading}
                       checked={isSelected}
                       onCheckedChange={() => toggleRow(key)}
                     />

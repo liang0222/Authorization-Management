@@ -13,15 +13,28 @@
  * 比入口静默跳到一个不存在的安装页诚实。
  */
 import { NextResponse, type NextRequest } from "next/server";
+import { publicSiteOrigin } from "@/lib/developers/public-site";
+import { DOCS_FLAT } from "@/lib/developers/docs-nav";
 
 export function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (path !== "/") {
+    const response = NextResponse.next();
+    const origin = publicSiteOrigin();
+    if (process.env.DEPLOYMENT_ENV !== "production") {
+      response.headers.set("X-Robots-Tag", "noindex");
+    } else if (origin && DOCS_FLAT.some((page) => page.href === path)) {
+      response.headers.append("Link", `<${origin}${path}>; rel="canonical"`);
+    }
+    return response;
+  }
+
   const url = request.nextUrl.clone();
   url.pathname = "/app/dashboard";
   url.search = "";
   return NextResponse.redirect(url);
 }
 
-/** 只管根路径；其余路由完全不受影响。 */
 export const config = {
-  matcher: "/",
+  matcher: ["/", "/developers/:path*"],
 };

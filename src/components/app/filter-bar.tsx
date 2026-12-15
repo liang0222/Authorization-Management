@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useDebouncedValue } from "@/lib/client/use-resource";
+import { setFilters } from "@/components/app/list-query";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { Lookups } from "@/lib/types";
 
 export interface FilterChip {
   label: string;
@@ -20,9 +23,7 @@ export interface FilterChip {
  * - 右侧放刷新/导出等次要操作。
  */
 export function FilterBar({
-  searchValue,
-  onSearchChange,
-  onSearchSubmit,
+  query,
   searchPlaceholder = "搜索…",
   filters,
   chips,
@@ -30,9 +31,7 @@ export function FilterBar({
   actions,
   className,
 }: {
-  searchValue: string;
-  onSearchChange: (value: string) => void;
-  onSearchSubmit?: () => void;
+  query: string;
   searchPlaceholder?: string;
   filters?: React.ReactNode;
   chips?: FilterChip[];
@@ -40,6 +39,7 @@ export function FilterBar({
   actions?: React.ReactNode;
   className?: string;
 }) {
+  const search = useSearchState(query);
   return (
     <div className={cn("space-y-2.5 border-b border-border px-3 py-3", className)}>
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
@@ -47,20 +47,22 @@ export function FilterBar({
           <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input
-              value={searchValue}
-              onChange={(event) => onSearchChange(event.target.value)}
+              value={search.value}
+              onChange={(event) => search.setValue(event.target.value)}
+              onCompositionStart={() => search.setComposing(true)}
+              onCompositionEnd={() => search.setComposing(false)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") onSearchSubmit?.();
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) search.submit();
               }}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
               className="h-8 pl-8 text-sm"
             />
-            {searchValue ? (
+            {search.value ? (
               <button
                 type="button"
                 aria-label="清空搜索"
-                onClick={() => onSearchChange("")}
+                onClick={search.clear}
                 className="absolute top-1/2 right-2 -translate-y-1/2 rounded text-muted-foreground transition-colors hover:text-foreground"
               >
                 <X className="size-3.5" />
@@ -93,7 +95,15 @@ export function FilterBar({
             </span>
           ))}
           {onReset ? (
-            <Button variant="ghost" size="xs" onClick={onReset} className="text-muted-foreground">
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                search.setValue("");
+                onReset();
+              }}
+              className="text-muted-foreground"
+            >
               清空全部
             </Button>
           ) : null}
@@ -103,22 +113,93 @@ export function FilterBar({
   );
 }
 
-/** 搜索输入与 URL 同步时的本地状态（防抖 + 回车立即生效）。 */
-export function useSearchState(
-  initial: string,
-  apply: (value: string) => void,
-  delay = 300,
-): { value: string; setValue: (next: string) => void; submit: () => void } {
-  const [value, setValue] = useState(initial);
-  const debounced = useDebouncedValue(value, delay);
+export function searchChips(q: string): FilterChip[] {
+  return q ? [{ label: "搜索", value: q, onRemove: () => setFilters({ q: null }) }] : [];
+}
 
+/** 输入只更新筛选栏，中文组词期间不发送未完成的搜索。 */
+function useSearchState(query: string) {
+  const [draft, setDraft] = useState({ query, value: query });
+  const [composing, setComposing] = useState(false);
+  const setValue = (value: string) => setDraft({ query, value });
+  if (draft.query !== query) setValue(query);
+
+  const value = draft.value.trim();
   useEffect(() => {
-    if (debounced !== initial) apply(debounced);
-    // 只在防抖值变化时触发，避免初始渲染重复请求
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debounced]);
+    if (composing || value === query.trim()) return;
+    const pathname = window.location.pathname;
+    const timer = window.setTimeout(() => {
+      if (window.location.pathname === pathname) setFilters({ q: value });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [composing, query, value]);
 
-  return { value, setValue, submit: () => apply(value) };
+  return {
+    value: draft.value,
+    setValue,
+    setComposing,
+    submit: () => setFilters({ q: value }),
+    clear: () => {
+      setValue("");
+      setFilters({ q: null });
+    },
+  };
+}
+
+export function FilterSelect({
+  name,
+  label,
+  allLabel,
+  width,
+  onChange,
+  children,
+}: {
+  name: string;
+  label: string;
+  allLabel: string;
+  width: string;
+  onChange?: (value: string) => void;
+  children: React.ReactNode;
+}) {
+  const params = useSearchParams();
+  return (
+    <Select
+      value={params.get(name) || "all"}
+      onValueChange={(value) => {
+        const filter = value === "all" ? "" : value;
+        onChange?.(filter);
+        setFilters({ [name]: filter });
+      }}
+    >
+      <SelectTrigger size="sm" className={cn("h-8 text-xs", width)} aria-label={label}>
+        <SelectValue placeholder={allLabel} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">{allLabel}</SelectItem>
+        {children}
+      </SelectContent>
+    </Select>
+  );
+}
+
+export function ProductFilter({
+  products,
+  label,
+  width,
+}: {
+  products?: Lookups["products"];
+  label: string;
+  width: string;
+}) {
+  return (
+    <FilterSelect name="productId" label={label} allLabel="全部产品" width={width}>
+      {products?.map((product) => (
+        <SelectItem key={product.id} value={product.id}>
+          {product.name}
+        </SelectItem>
+      ))}
+    </FilterSelect>
+  );
 }
 
 /** 批量操作条：明确显示选中数量与影响范围（规格 15.6）。 */

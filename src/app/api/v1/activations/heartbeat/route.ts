@@ -3,7 +3,13 @@ import { z } from "zod";
 import { withPublic, bearerToken } from "@/lib/http/public-api";
 import { ApiError, okResponse } from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
-import { heartbeat, heartbeatWithRefreshToken } from "@/lib/services/activations";
+import {
+  assertActivationTokenBinding,
+  assertRefreshTokenBinding,
+  assertPublicClientScope,
+  heartbeat,
+  heartbeatWithRefreshToken,
+} from "@/lib/services/activations";
 
 const schema = z.object({
   activation_id: z.string().uuid().nullish(),
@@ -26,7 +32,7 @@ const schema = z.object({
  */
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
-  return withPublic(req, async ({ requestId }) => {
+  return withPublic(req, async ({ client, requestId }) => {
     let body: z.infer<typeof schema> = {};
     if (rawBody.trim().length > 0) {
       try {
@@ -37,7 +43,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.refresh_token) {
-      const result = await heartbeatWithRefreshToken(body.refresh_token);
+      await assertPublicClientScope(client, "activation:heartbeat");
+      await assertRefreshTokenBinding(client, body.refresh_token);
+      const result = await heartbeatWithRefreshToken(client, body.refresh_token);
       return okResponse(result, requestId);
     }
 
@@ -49,6 +57,7 @@ export async function POST(req: NextRequest) {
         verification.reason === "expired" ? "访问令牌已过期，请重新激活或刷新令牌" : "访问令牌无效",
       );
     }
+    await assertActivationTokenBinding(client, verification.payload, { scope: "activation:heartbeat" });
     const result = await heartbeat(verification.payload);
     return okResponse(result, requestId);
   });

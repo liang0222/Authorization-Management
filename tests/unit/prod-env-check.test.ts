@@ -68,7 +68,7 @@ describe("check:prod-env 判定", () => {
     )!;
     expect(item.status).toBe("FAIL");
     expect(item.detail).toContain("开发默认口令");
-    expect(item.detail).not.toContain("licensing_dev_pw");
+    expect(item.detail).not.toContain("local_dev_placeholder_only");
     expect(item.detail).not.toContain("127.0.0.1");
   });
 

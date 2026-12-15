@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "变更日志" };
+export const metadata: Metadata = {
+  title: "软件授权 API 版本与变更记录",
+  description: "查看子铭授权 API 的版本策略、兼容约定和接口变更，评估升级对现有客户端的影响。",
+};
 
 export default function ChangelogPage() {
   return (

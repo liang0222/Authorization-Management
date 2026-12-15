@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "Windows 桌面端" };
+export const metadata: Metadata = {
+  title: "Windows EXE 授权码激活与离线校验",
+  description: "为 Windows 桌面程序接入设备签名和授权校验，了解 DPAPI 密钥存储、换机激活与断网时的权限处理。",
+};
 
 export default function WindowsPage() {
   return (

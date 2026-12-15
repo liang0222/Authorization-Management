@@ -341,7 +341,7 @@ export interface StagingSweepEntry {
   backupId: string;
   /** 文件 mtime；孤儿文件没有作业行，只能用它判断年龄。 */
   modifiedAt: Date;
-  job: { status: string; purgedAt: Date | null } | null;
+  job: { status: string; purgedAt: Date | null; organizationId?: string } | null;
 }
 
 export interface StagingSweepPlan {
@@ -446,18 +446,26 @@ export async function sweepStagingFiles(input: {
   }
 
   const ids = entries.map((entry) => entry.backupId);
+  // `BACKUP_LOCAL_DIR` is shared by all organizations in this process. Look up
+  // owners across tenants before calling a file an orphan, or one organization's
+  // sweep could delete another organization's staging backup.
   const jobs = ids.length
     ? await prisma.backup_jobs.findMany({
-        where: { organization_id: input.organizationId, backup_id: { in: ids } },
-        select: { backup_id: true, status: true, purged_at: true },
+        where: { backup_id: { in: ids } },
+        select: { backup_id: true, status: true, purged_at: true, organization_id: true },
       })
     : [];
-  const byId = new Map(jobs.map((job) => [job.backup_id, { status: job.status, purgedAt: job.purged_at }]));
+  const byId = new Map(
+    jobs.map((job) => [job.backup_id, { status: job.status, purgedAt: job.purged_at, organizationId: job.organization_id }]),
+  );
   for (const entry of entries) entry.job = byId.get(entry.backupId) ?? null;
 
-  const plan = planStagingSweep(entries, now, grace);
+  const organizationEntries = entries.filter(
+    (entry) => !entry.job || entry.job.organizationId === input.organizationId,
+  );
+  const plan = planStagingSweep(organizationEntries, now, grace);
   const summary: StagingSweepSummary = {
-    scanned: entries.length,
+    scanned: organizationEntries.length,
     deleted: 0,
     kept: plan.keep.length,
     bytesFreed: 0,
@@ -471,7 +479,7 @@ export async function sweepStagingFiles(input: {
     return summary;
   }
 
-  const sizeById = new Map(entries.map((entry) => [entry.backupId, entry.sizeBytes]));
+  const sizeById = new Map(organizationEntries.map((entry) => [entry.backupId, entry.sizeBytes]));
   for (const backupId of plan.delete) {
     try {
       await removeStagingFile(`${dir}/${backupId}.zmbk`);

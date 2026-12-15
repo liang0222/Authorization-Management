@@ -43,6 +43,7 @@ export function runCommand(
     try {
       child = spawn(command, args, {
         cwd,
+        windowsHide: true,
         env: { ...process.env, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -213,10 +214,10 @@ export async function runPrismaMigrate(
   const before = await listAppliedMigrations(options.databaseUrl).catch(() => [] as AppliedMigration[]);
   const beforeNames = new Set(before.filter((m) => m.finishedAt && !m.rolledBackAt).map((m) => m.name));
 
-  // 用项目本地的 prisma CLI（node_modules/.bin），避免 npx 去 npm 拉一个不同大版本回来。
+  // 直接让 Node 运行项目本地的 Prisma CLI，Windows 无法直接 spawn .bin 下的 shell 脚本。
   const result = await runCommand(
-    join(options.projectDir, "node_modules", ".bin", "prisma"),
-    ["migrate", "deploy"],
+    process.execPath,
+    ["node_modules/prisma/build/index.js", "migrate", "deploy"],
     {
       cwd: options.projectDir,
       env: { LICENSE_DB_URL: options.databaseUrl },

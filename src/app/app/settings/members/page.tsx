@@ -1,12 +1,12 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { MoreHorizontal, Pencil, RefreshCw, ShieldAlert, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,7 +16,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, useListQuery } from "@/components/app/list-query";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge } from "@/components/app/status-badge";
@@ -40,21 +41,17 @@ interface RolesResponse {
 
 function MembersInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, session, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("member:read");
   const canWrite = hasPermission("member:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const roleCode = params.get("roleCode") ?? "";
   const status = params.get("status") ?? "";
 
-  const [search, setSearch] = useState(q);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editing, setEditing] = useState<MemberRow | null>(null);
   const [removing, setRemoving] = useState<MemberRow | null>(null);
@@ -65,48 +62,25 @@ function MembersInner() {
   );
   const roles = useResource<RolesResponse>(canRead ? "/api/v1/admin/roles" : null);
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
-
   const disable = async (row: MemberRow) => {
     await apiRequest(`/api/v1/admin/members/${row.membershipId}`, { method: "DELETE" });
     toast.success("成员已停用", { description: `${row.displayName} 现在无法登录后台，可随时重新启用。` });
     refresh();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (roleCode) {
     const role = roles.data?.items.find((item) => item.code === roleCode);
     chips.push({
       label: "角色",
       value: role?.name ?? roleCode,
-      onRemove: () => updateParams((next) => next.delete("roleCode")),
+      onRemove: () => setFilters({ roleCode: null }),
     });
   }
   if (status) {
     chips.push({
       label: "状态",
       value: MEMBER_STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -222,7 +196,7 @@ function MembersInner() {
         width: "60px",
       },
     ],
-    [canWrite, session?.organization.timezone, session?.user.id],
+    [canWrite, session?.organization, session?.user, setEditing, setRemoving],
   );
 
   return (
@@ -265,61 +239,23 @@ function MembersInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按姓名或邮箱搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={roleCode || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("roleCode");
-                    else next.set("roleCode", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[140px] text-xs" aria-label="按角色筛选成员">
-                  <SelectValue placeholder="全部角色" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部角色</SelectItem>
-                  {(roles.data?.items ?? []).map((role) => (
-                    <SelectItem key={role.id} value={role.code}>
-                      {role.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={status || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[120px] text-xs" aria-label="按成员状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="active">在职</SelectItem>
-                  <SelectItem value="disabled">已停用</SelectItem>
-                </SelectContent>
-              </Select>
+              <FilterSelect name="roleCode" label="按角色筛选成员" allLabel="全部角色" width="w-[140px]">
+                {(roles.data?.items ?? []).map((role) => (
+                  <SelectItem key={role.id} value={role.code}>
+                    {role.name}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
+              <FilterSelect name="status" label="按成员状态筛选" allLabel="全部状态" width="w-[120px]">
+                <SelectItem value="active">在职</SelectItem>
+                <SelectItem value="disabled">已停用</SelectItem>
+              </FilterSelect>
             </>
           }
         />
@@ -373,20 +309,7 @@ function MembersInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

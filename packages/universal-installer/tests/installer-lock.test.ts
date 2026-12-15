@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { expectFileMode } from "./file-mode";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -49,7 +50,7 @@ describe("安装互斥锁", () => {
 
   it("锁文件权限是 0600", () => {
     const held = acquireInstallLock(dir);
-    expect(statSync(join(dir, "install.lock")).mode & 0o777).toBe(0o600);
+    expectFileMode(join(dir, "install.lock"), 0o600, "open");
     held.release();
   });
 

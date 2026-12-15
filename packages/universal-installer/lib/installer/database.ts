@@ -304,8 +304,7 @@ export async function inspectDatabase(
       "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_name = 'organizations'",
     );
     if (Number(hasOrgs.rows[0]?.count ?? 0) > 0) {
-      const rows = await client.query<{ count: string }>("select count(*)::text as count from organizations");
-      hasBusinessData = Number(rows.rows[0]?.count ?? 0) > 0;
+      hasBusinessData = await hasOrganizations(client);
     }
 
     const looksLikeProject = hasPrisma || tableCount === 0;
@@ -357,10 +356,37 @@ export async function withClient<T>(
 ): Promise<T> {
   const parsed = parseDatabaseUrl(databaseUrl);
   const client = buildClient(parsed);
-  await client.connect();
   try {
+    await client.connect();
     return await fn(client);
   } finally {
     await client.end().catch(() => undefined);
   }
+}
+
+async function hasOrganizations(client: Client): Promise<boolean> {
+  const result = await client.query<{ installed: boolean }>(
+    "select exists(select 1 from organizations) as installed",
+  );
+  return result.rows[0].installed;
+}
+
+/** 状态页只需要安装记录和业务数据是否存在。用同一个连接按优先级读取。 */
+export async function readInstallEvidence(databaseUrl: string, projectId: string) {
+  return withClient(databaseUrl, async (client) => {
+    const { rows: [tables] } = await client.query<{ records: boolean; orgs: boolean }>(
+      "select to_regclass('installer_records') is not null as records, to_regclass('organizations') is not null as orgs",
+    );
+    if (tables.records) {
+      const { rows: [record] } = await client.query<{ project_version: string; installed_at: Date }>(
+        "select project_version, installed_at from installer_records where project_id = $1 limit 1",
+        [projectId],
+      );
+      if (record) {
+        return { dbRecord: { installedAt: record.installed_at.toISOString(), projectVersion: record.project_version } };
+      }
+    }
+    const installed = tables.orgs && await hasOrganizations(client);
+    return { probe: { installed, evidence: [installed ? "organizations 有数据" : "organizations 为空"] } };
+  });
 }

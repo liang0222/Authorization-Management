@@ -14,7 +14,7 @@ export const DEV_DEFAULTS = {
   // 数据库变量名使用 LICENSE_DB_URL：本机环境禁止读写 .env，
   // 避免继承到无关的 DATABASE_URL（可能指向不存在的本地实例）。
   LICENSE_DB_URL:
-    "postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public",
+    "postgresql://licensing:local_dev_placeholder_only@127.0.0.1:55432/licensing?schema=public",
   SESSION_SECRET: "dev-only-session-secret-please-change-in-production-32bytes",
   LICENSE_HMAC_PEPPER: "dev-only-license-hmac-pepper-please-change-in-production",
   APP_BASE_URL: "http://127.0.0.1:3000",

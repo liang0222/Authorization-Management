@@ -4,7 +4,10 @@ import { DocsSection, ParamsTable } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 import { WEBHOOK_EVENT_TYPES } from "@/lib/services/webhook-events";
 
-export const metadata: Metadata = { title: "Webhook" };
+export const metadata: Metadata = {
+  title: "授权变更 Webhook 事件与验签",
+  description: "接收授权续费、暂停和设备变更通知，校验 Webhook 签名并处理重复投递与失败重试。",
+};
 
 /**
  * 事件说明文案。清单本身来自 `WEBHOOK_EVENT_TYPES`，这里只补「这个事件什么时候发」。

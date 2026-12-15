@@ -4,7 +4,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection, ParamsTable } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "Sandbox" };
+export const metadata: Metadata = {
+  title: "软件授权沙箱与生产环境切换",
+  description: "了解如何在独立沙箱测试设备激活和授权验证，并在上线时切换接口地址、凭证和签名密钥。",
+};
 
 export default function SandboxPage() {
   return (

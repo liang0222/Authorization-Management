@@ -18,13 +18,11 @@ const eslintConfig = defineConfig([
     "public/vendor/**",
   ]),
   {
-    // 阶段 7：React Compiler 两条存量规则先降为 warn，逐文件登记在
-    // ESLINT_DEBT.md，按批次迁移；error 仍然拦截新增问题。
     files: ["**/*.{js,jsx,mjs,cjs,ts,tsx}"],
     plugins: { "react-hooks": reactHooks },
     rules: {
-      "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/preserve-manual-memoization": "warn",
+      "react-hooks/set-state-in-effect": "error",
+      "react-hooks/preserve-manual-memoization": "error",
     },
   },
 ]);

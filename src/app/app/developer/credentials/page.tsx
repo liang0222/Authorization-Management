@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   KeyRound,
@@ -17,7 +17,7 @@ import {
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +28,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips, ProductFilter } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, useActionDialog, useListQuery } from "@/components/app/list-query";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge, type Tone } from "@/components/app/status-badge";
@@ -52,23 +53,19 @@ const STATUS_TONE: Record<string, Tone> = { active: "success", disabled: "warnin
 
 function CredentialsInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, session, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("credential:read");
   const canWrite = hasPermission("credential:write");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const productId = params.get("productId") ?? "";
   const type = params.get("type") ?? "";
   const status = params.get("status") ?? "";
 
-  const [search, setSearch] = useState(q);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useActionDialog("create");
   const [editing, setEditing] = useState<CredentialRow | null>(null);
   const [rotating, setRotating] = useState<CredentialRow | null>(null);
   const [toggling, setToggling] = useState<CredentialRow | null>(null);
@@ -79,18 +76,6 @@ function CredentialsInner() {
     canRead ? `/api/v1/admin/credentials${query}` : null,
   );
   const lookups = useResource<Lookups>(canRead ? "/api/v1/admin/lookups" : null);
-
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
 
   const toggleStatus = async (row: CredentialRow) => {
     const action = row.status === "active" ? "disable" : "enable";
@@ -110,37 +95,26 @@ function CredentialsInner() {
     refresh();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (productId) {
     const product = lookups.data?.products.find((item) => item.id === productId);
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => next.delete("productId")),
+      onRemove: () => setFilters({ productId: null }),
     });
   }
   if (type) {
     chips.push({
       label: "类型",
       value: CREDENTIAL_TYPE_LABEL[type] ?? type,
-      onRemove: () => updateParams((next) => next.delete("type")),
+      onRemove: () => setFilters({ type: null }),
     });
   }
   if (status) {
     chips.push({
       label: "状态",
       value: CREDENTIAL_STATUS_LABEL[status] ?? status,
-      onRemove: () => updateParams((next) => next.delete("status")),
+      onRemove: () => setFilters({ status: null }),
     });
   }
 
@@ -313,7 +287,7 @@ function CredentialsInner() {
         width: "60px",
       },
     ],
-    [canWrite, session?.organization.timezone],
+    [canWrite, session?.organization, setEditing, setRotating, setToggling, setArchiving],
   );
 
   return (
@@ -356,83 +330,24 @@ function CredentialsInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按凭证名称或 client_id 搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={productId || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按产品筛选凭证">
-                  <SelectValue placeholder="全部产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部产品</SelectItem>
-                  {(lookups.data?.products ?? []).map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ProductFilter products={lookups.data?.products} label="按产品筛选凭证" width="w-[150px]" />
 
-              <Select
-                value={type || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("type");
-                    else next.set("type", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[130px] text-xs" aria-label="按凭证类型筛选">
-                  <SelectValue placeholder="全部类型" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部类型</SelectItem>
-                  <SelectItem value="public_client">公开客户端</SelectItem>
-                  <SelectItem value="confidential_server">机密服务端</SelectItem>
-                </SelectContent>
-              </Select>
+              <FilterSelect name="type" label="按凭证类型筛选" allLabel="全部类型" width="w-[130px]">
+                <SelectItem value="public_client">公开客户端</SelectItem>
+                <SelectItem value="confidential_server">机密服务端</SelectItem>
+              </FilterSelect>
 
-              <Select
-                value={status || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("status");
-                    else next.set("status", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[120px] text-xs" aria-label="按凭证状态筛选">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="active">生效中</SelectItem>
-                  <SelectItem value="disabled">已停用</SelectItem>
-                  <SelectItem value="archived">已归档</SelectItem>
-                </SelectContent>
-              </Select>
+              <FilterSelect name="status" label="按凭证状态筛选" allLabel="全部状态" width="w-[120px]">
+                <SelectItem value="active">生效中</SelectItem>
+                <SelectItem value="disabled">已停用</SelectItem>
+                <SelectItem value="archived">已归档</SelectItem>
+              </FilterSelect>
             </>
           }
         />
@@ -486,20 +401,7 @@ function CredentialsInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

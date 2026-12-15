@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Download, Filter, KeyRound, Plus, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/app/page-header";
@@ -16,16 +16,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, SelectionBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips, ProductFilter, SelectionBar } from "@/components/app/filter-bar";
+import { resetFilters, setFilters, sortList, useActionDialog, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EffectiveStatusBadge } from "@/components/app/status-badge";
@@ -43,13 +38,10 @@ import { cn } from "@/lib/utils";
 const ADMIN_STATUSES: LicenseAdminStatus[] = ["draft", "pending", "active", "suspended", "revoked", "cancelled"];
 function LicensesPageInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission } = useSession();
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const sort = params.get("sort");
   const order = (params.get("order") === "asc" ? "asc" : "desc") as "asc" | "desc";
   const productId = params.get("productId") ?? "";
@@ -57,10 +49,8 @@ function LicensesPageInner() {
   const adminStatuses = params.getAll("adminStatus");
   const expiringInDays = params.get("expiringInDays") ?? "";
 
-  const [search, setSearch] = useState(q);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [issueOpen, setIssueOpen] = useState(params.get("action") === "issue");
-  const [batchOpen, setBatchOpen] = useState(params.get("action") === "batch");
+  const [issueOpen, setIssueOpen] = useActionDialog("issue");
+  const [batchOpen, setBatchOpen] = useActionDialog("batch");
   const [batchSuspendOpen, setBatchSuspendOpen] = useState(false);
   const [reason, setReason] = useState("");
 
@@ -79,59 +69,39 @@ function LicensesPageInner() {
     `/api/v1/admin/licenses${query}`,
   );
   const lookups = useResource<Lookups>("/api/v1/admin/lookups");
+  // 批量操作只作用于当前查询中仍可见的行。
+  const [selection, setSelection] = useState({ query, ids: new Set<string>() });
+  const setSelected = (ids: Set<string>) => setSelection({ query, ids });
+  if (selection.query !== query) setSelected(new Set());
+  const selected = new Set(data?.items.filter((row) => selection.ids.has(row.id)).map((row) => row.id));
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
-  const goToPage = (nextPage: number) => {
-    updateParams((next) => {
-      next.set("page", String(nextPage));
-    });
-  };
-
-  const resetFilters = () => {
-    setSearch("");
-    router.replace(pathname, { scroll: false });
-  };
-
-  const chips: FilterChip[] = [];
-  if (q) chips.push({ label: "搜索", value: q, onRemove: () => { setSearch(""); updateParams((next) => next.delete("q")); } });
   if (productId) {
     const product = lookups.data?.products.find((item) => item.id === productId);
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => next.delete("productId")),
+      onRemove: () => setFilters({ productId: null }),
     });
   }
   if (effectiveStatus) {
     chips.push({
       label: "有效状态",
       value: EFFECTIVE_STATUS_LABEL[effectiveStatus as EffectiveStatus] ?? effectiveStatus,
-      onRemove: () => updateParams((next) => next.delete("effectiveStatus")),
+      onRemove: () => setFilters({ effectiveStatus: null }),
     });
   }
   adminStatuses.forEach((status) =>
     chips.push({
       label: "管理状态",
       value: ADMIN_STATUS_LABEL[status as LicenseAdminStatus] ?? status,
-      onRemove: () =>
-        updateParams((next) => {
-          const remaining = adminStatuses.filter((item) => item !== status);
-          next.delete("adminStatus");
-          remaining.forEach((item) => next.append("adminStatus", item));
-        }),
+      onRemove: () => setFilters({ adminStatus: adminStatuses.filter((item) => item !== status) }),
     }),
   );
   if (expiringInDays) {
     chips.push({
       label: "到期窗口",
       value: `${expiringInDays} 天内到期`,
-      onRemove: () => updateParams((next) => next.delete("expiringInDays")),
+      onRemove: () => setFilters({ expiringInDays: null }),
     });
   }
 
@@ -333,59 +303,21 @@ function LicensesPageInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() => updateParams((next) => { next.set("q", search); next.set("page", "1"); })}
+          query={q}
           searchPlaceholder="搜索客户、产品、订单号或兑换码后 4 位…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={productId || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[168px] text-xs" aria-label="按产品筛选">
-                  <SelectValue placeholder="全部产品" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部产品</SelectItem>
-                  {lookups.data?.products.map((product) => (
-                    <SelectItem key={product.id} value={product.id}>
-                      {product.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <ProductFilter products={lookups.data?.products} label="按产品筛选" width="w-[168px]" />
 
-              <Select
-                value={effectiveStatus || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("effectiveStatus");
-                    else next.set("effectiveStatus", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[148px] text-xs" aria-label="按有效状态筛选">
-                  <SelectValue placeholder="全部有效状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部有效状态</SelectItem>
-                  {(Object.keys(EFFECTIVE_STATUS_LABEL) as EffectiveStatus[]).map((status) => (
-                    <SelectItem key={status} value={status}>
-                      {EFFECTIVE_STATUS_LABEL[status]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="effectiveStatus" label="按有效状态筛选" allLabel="全部有效状态" width="w-[148px]">
+                {(Object.keys(EFFECTIVE_STATUS_LABEL) as EffectiveStatus[]).map((status) => (
+                  <SelectItem key={status} value={status}>
+                    {EFFECTIVE_STATUS_LABEL[status]}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -408,15 +340,10 @@ function LicensesPageInner() {
                     <DropdownMenuCheckboxItem
                       key={status}
                       checked={adminStatuses.includes(status)}
-                      onCheckedChange={(checked) =>
-                        updateParams((next) => {
-                          const remaining = adminStatuses.filter((item) => item !== status);
-                          next.delete("adminStatus");
-                          const final = checked ? [...remaining, status] : remaining;
-                          final.forEach((item) => next.append("adminStatus", item));
-                          next.set("page", "1");
-                        })
-                      }
+                      onCheckedChange={(checked) => {
+                        const remaining = adminStatuses.filter((item) => item !== status);
+                        setFilters({ adminStatus: checked ? [...remaining, status] : remaining });
+                      }}
                     >
                       {ADMIN_STATUS_LABEL[status]}
                     </DropdownMenuCheckboxItem>
@@ -428,13 +355,7 @@ function LicensesPageInner() {
                 variant={expiringInDays ? "default" : "outline"}
                 size="sm"
                 className="h-8 text-xs"
-                onClick={() =>
-                  updateParams((next) => {
-                    if (expiringInDays) next.delete("expiringInDays");
-                    else next.set("expiringInDays", "30");
-                    next.set("page", "1");
-                  })
-                }
+                onClick={() => setFilters({ expiringInDays: expiringInDays ? null : "30" })}
               >
                 30 天内到期
               </Button>
@@ -474,13 +395,7 @@ function LicensesPageInner() {
               selected={selected}
               onSelectedChange={setSelected}
               sort={sort ? { key: sort, order } : null}
-              onSortChange={(key, nextOrder) =>
-                updateParams((next) => {
-                  next.set("sort", key);
-                  next.set("order", nextOrder);
-                  next.set("page", "1");
-                })
-              }
+              onSortChange={sortList}
               onRowClick={(row) => router.push(`/app/licenses/${row.id}`)}
               caption="授权列表"
               empty={
@@ -507,20 +422,7 @@ function LicensesPageInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={goToPage}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}
@@ -536,8 +438,8 @@ function LicensesPageInner() {
         </div>
       ) : null}
 
-      <LicenseIssueDrawer open={issueOpen} onOpenChange={setIssueOpen} onIssued={refresh} />
-      <LicenseBatchDialog open={batchOpen} onOpenChange={setBatchOpen} onIssued={refresh} />
+      <LicenseIssueDrawer open={issueOpen && hasPermission("license:issue")} onOpenChange={setIssueOpen} onIssued={refresh} />
+      <LicenseBatchDialog open={batchOpen && hasPermission("license:issue")} onOpenChange={setBatchOpen} onIssued={refresh} />
 
       <ConfirmDialog
         open={batchSuspendOpen}

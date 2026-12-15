@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Building2, Clock3, Globe2, Info, Loader2, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, InfoGrid, Section } from "@/components/app/page-header";
@@ -66,18 +66,12 @@ export default function OrganizationPage() {
     canRead ? "/api/v1/admin/organization" : null,
   );
 
-  const [name, setName] = useState("");
-  const [timezone, setTimezone] = useState("");
+  const [draft, setDraft] = useState<{ source: Organization | null; name: string; timezone: string }>();
+  const { name, timezone } = draft && draft.source === data ? draft : data ?? { name: "", timezone: "" };
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!data) return;
-    setName(data.name);
-    setTimezone(data.timezone);
-  }, [data]);
 
   const dirty = Boolean(data) && (name !== data?.name || timezone !== data?.timezone);
 
@@ -182,7 +176,7 @@ export default function OrganizationPage() {
               <Input
                 id="org-name"
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => setDraft({ source: data, name: event.target.value, timezone })}
                 disabled={!canWrite || submitting}
                 maxLength={60}
                 required
@@ -214,7 +208,7 @@ export default function OrganizationPage() {
                 </Tooltip>
               }
             >
-              <Select value={timezone} onValueChange={setTimezone} disabled={!canWrite || submitting}>
+              <Select value={timezone} onValueChange={(timezone) => setDraft({ source: data, name, timezone })} disabled={!canWrite || submitting}>
                 <SelectTrigger id="org-timezone" className="w-full">
                   <SelectValue placeholder="选择时区" />
                 </SelectTrigger>
@@ -252,8 +246,8 @@ export default function OrganizationPage() {
                   variant="ghost"
                   size="sm"
                   onClick={() => {
-                    setName(data?.name ?? "");
-                    setTimezone(data?.timezone ?? "");
+                    setDraft(undefined);
+                    setFieldErrors({});
                     setFormError(null);
                   }}
                   disabled={submitting}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Info, Loader2, RefreshCw, RotateCcw, Save, ShieldAlert, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, InfoGrid, Section } from "@/components/app/page-header";
@@ -106,14 +106,16 @@ export default function SystemSettingsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    if (!data) return;
-    const next: Draft = {};
-    for (const field of data.fields) next[field.key] = effectiveValueOf(field, data.effectiveSettings);
-    setDraft(next);
+  const [source, setSource] = useState(data);
+  const discardChanges = () => {
+    setDraft({});
     setFieldErrors({});
     setFormError(null);
-  }, [data]);
+  };
+  if (data !== source) {
+    setSource(data);
+    discardChanges();
+  }
 
   const changed = useMemo(() => {
     if (!data) return {} as Record<string, number | boolean>;
@@ -221,7 +223,7 @@ export default function SystemSettingsPage() {
             <div className="space-y-4 p-4">
               <FormError message={formError} />
               {data?.fields.map((field) => {
-                const value = draft[field.key];
+                const value = field.key in draft ? draft[field.key] : effectiveValueOf(field, data.effectiveSettings);
                 const isOverride = Object.prototype.hasOwnProperty.call(data.overrides ?? {}, field.key);
                 const isDirty = value !== undefined && value !== effectiveValueOf(field, data.effectiveSettings);
                 return (
@@ -337,14 +339,7 @@ export default function SystemSettingsPage() {
                 variant="ghost"
                 size="sm"
                 disabled={submitting || changedCount === 0}
-                onClick={() => {
-                  if (!data) return;
-                  const next: Draft = {};
-                  for (const field of data.fields) next[field.key] = effectiveValueOf(field, data.effectiveSettings);
-                  setDraft(next);
-                  setFieldErrors({});
-                  setFormError(null);
-                }}
+                onClick={discardChanges}
               >
                 撤销改动
               </Button>

@@ -29,16 +29,16 @@ export const DOCS_SECTIONS: DocsNavSection[] = [
     title: "接入",
     items: [
       { title: "认证", href: "/developers/authentication", description: "四种客户端各自的认证方式" },
-      { title: "API 参考", href: "/developers/api-reference", description: "公开端点逐条说明（数量由契约现算）" },
+      { title: "API 参考", href: "/developers/api-reference", description: "接口参数、响应字段与示例" },
       { title: "在线 API 浏览", href: "/developers/openapi", description: "Scalar 渲染的 OpenAPI 3.1 文档，可搜索、可看示例" },
-      { title: "SDK 与示例", href: "/developers/sdks", description: "Python / PHP / Node 可运行示例" },
+      { title: "SDK 与示例", href: "/developers/sdks", description: "Python、Node.js、PHP、Go、Java 与 C#" },
     ],
   },
   {
     title: "接入端",
     items: [
       { title: "Windows 桌面（EXE）", href: "/developers/platforms/windows", description: "设备密钥与签名激活" },
-      { title: "浏览器扩展", href: "/developers/platforms/browser-extension", description: "OAuth Code + PKCE" },
+      { title: "浏览器扩展", href: "/developers/platforms/browser-extension", description: "扩展权限与后台授权请求" },
       { title: "微信小程序", href: "/developers/platforms/mini-program", description: "只调自己的后端" },
       { title: "网站后端", href: "/developers/platforms/web", description: "private_key_jwt 服务端调用" },
     ],

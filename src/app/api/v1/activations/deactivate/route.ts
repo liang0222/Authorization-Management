@@ -3,7 +3,13 @@ import { z } from "zod";
 import { withPublic, withIdempotency, bearerToken } from "@/lib/http/public-api";
 import { ApiError, okResponse } from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
-import { deactivate, deactivateWithRefreshToken } from "@/lib/services/activations";
+import {
+  assertActivationTokenBinding,
+  assertRefreshTokenBinding,
+  assertPublicClientScope,
+  deactivate,
+  deactivateWithRefreshToken,
+} from "@/lib/services/activations";
 
 const schema = z.object({
   activation_id: z.string().uuid().nullish(),
@@ -19,30 +25,50 @@ const schema = z.object({
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
   return withPublic(req, async ({ client, requestId }) => {
-    return withIdempotency(req, client, "deactivate", rawBody, async () => {
-      let body: z.infer<typeof schema> = {};
-      if (rawBody.trim().length > 0) {
-        try {
-          body = schema.parse(JSON.parse(rawBody));
-        } catch {
-          throw new ApiError(400, "INVALID_REQUEST", "请求体必须是合法 JSON");
-        }
+    let body: z.infer<typeof schema> = {};
+    if (rawBody.trim().length > 0) {
+      try {
+        body = schema.parse(JSON.parse(rawBody));
+      } catch {
+        throw new ApiError(400, "INVALID_REQUEST", "请求体必须是合法 JSON");
       }
+    }
 
-      if (body.refresh_token) {
-        const result = await deactivateWithRefreshToken(body.refresh_token, body.reason ?? null);
-        return okResponse(result, requestId);
-      }
-
-      const verification = verifyActivationToken(bearerToken(req));
+    // Authorization and scope checks precede idempotency lookups. Bind Bearer
+    // requests too because their proof is not present in the request JSON body.
+    await assertPublicClientScope(client, "activation:deactivate");
+    const authorization = bearerToken(req);
+    if (body.refresh_token) {
+      await assertRefreshTokenBinding(client, body.refresh_token);
+    } else {
+      const verification = verifyActivationToken(authorization);
       if (!verification.ok) {
         throw new ApiError(401, "CLIENT_AUTH_FAILED", "访问令牌无效或已过期");
       }
-      if (verification.payload.pid !== client.productId) {
-        throw new ApiError(422, "PRODUCT_MISMATCH", "令牌与客户端标识不匹配");
-      }
-      const result = await deactivate(verification.payload, body.reason ?? null);
-      return okResponse(result, requestId);
-    });
+      await assertActivationTokenBinding(client, verification.payload, {
+        scope: "activation:deactivate",
+        requireCurrent: false,
+      });
+    }
+
+    return withIdempotency(
+      req,
+      client,
+      "deactivate",
+      rawBody,
+      async () => {
+        if (body.refresh_token) {
+          const result = await deactivateWithRefreshToken(client, body.refresh_token, body.reason ?? null);
+          return okResponse(result, requestId);
+        }
+        const verification = verifyActivationToken(authorization);
+        if (!verification.ok) {
+          throw new ApiError(401, "CLIENT_AUTH_FAILED", "访问令牌无效或已过期");
+        }
+        const result = await deactivate(verification.payload, body.reason ?? null);
+        return okResponse(result, requestId);
+      },
+      body.refresh_token ? undefined : authorization,
+    );
   });
 }

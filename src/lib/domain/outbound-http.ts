@@ -75,13 +75,18 @@ export async function safePostJson(options: SafePostOptions): Promise<SafePostRe
         // 关闭 keep-alive 之外的隐式行为，避免复用到被污染的连接池。
         agent: false,
         timeout: timeoutMs,
+        // socket 的空闲计时会被每次读写重置，额外限制从解析地址到读完响应的总时长。
+        signal: AbortSignal.timeout(timeoutMs),
       },
       (res) => {
         const status = res.statusCode ?? 0;
         let consumed = 0;
         res.on("data", (chunk: Buffer) => {
           consumed += chunk.length;
-          if (consumed > maxResponseBytes) res.destroy();
+          if (consumed > maxResponseBytes) {
+            finish({ status, error: null });
+            res.destroy();
+          }
         });
         res.on("end", () => finish({ status, error: null }));
         res.on("error", () => finish({ status, error: "response_stream_error" }));
@@ -98,7 +103,7 @@ export async function safePostJson(options: SafePostOptions): Promise<SafePostRe
           ? "blocked_address"
           : error.code === "ENOTFOUND"
             ? "dns_not_found"
-            : error.message === "timeout"
+            : error.message === "timeout" || error.code === "ABORT_ERR"
               ? "timeout"
               : (error.code ?? error.name);
       finish({ status: null, error: String(reason).slice(0, 120) });

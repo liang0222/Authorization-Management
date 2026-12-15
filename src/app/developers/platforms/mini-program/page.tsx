@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "微信小程序" };
+export const metadata: Metadata = {
+  title: "微信小程序的后端授权校验",
+  description: "通过业务后端核验微信用户身份与功能权限，了解小程序登录、服务端断言和授权结果的处理流程。",
+};
 
 export default function MiniProgramPage() {
   return (

@@ -95,7 +95,7 @@ Release Note、commit、迁移 ID 与回滚方式。
 ### 安全 · 生产防呆护栏：seed 拒跑、演示账号拦启动、上线前自检（阶段 2）
 
 阶段 0 踩过的那次「`npm run db:seed` 打到生产库、3100 变 503」不该只靠人记性避免；现网库里还留着
-seed 建的三个演示账号（密码是公开的 `License#2026`）。本阶段把这三件事做成代码常量。
+seed 建的三个演示账号（密码是公开的 `DEMO_ONLY_NotForProd_2026`）。本阶段把这三件事做成代码常量。
 
 - **seed 护栏（`src/lib/seed-guard.ts` + `prisma/seed.ts`）**：在**连库之前**判断身份，
   `NODE_ENV=production` 或 `DEPLOYMENT_ENV=production` 时默认拒绝执行并以退出码 1 结束，

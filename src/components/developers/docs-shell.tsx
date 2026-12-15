@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Menu, X, ArrowRight, ArrowLeft, ExternalLink } from "lucide-react";
 import { DOCS_SECTIONS, DOCS_FLAT, neighbours } from "@/lib/developers/docs-nav";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,23 @@ import { Button } from "@/components/ui/button";
 export function DocsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const lastView = useRef<string | null>(null);
+  useEffect(() => {
+    function countView() {
+      if (document.visibilityState !== "visible" || lastView.current === pathname) return;
+      lastView.current = pathname;
+      void fetch("/developers/views?page=" + encodeURIComponent(pathname), {
+        method: "POST",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+    countView();
+    document.addEventListener("visibilitychange", countView);
+    return () => document.removeEventListener("visibilitychange", countView);
+  }, [pathname]);
+
   const { prev, next } = neighbours(pathname);
   /**
    * 在线 OpenAPI 浏览页要占满正文区：Scalar 是「目录 / 正文 / 示例」三栏布局，

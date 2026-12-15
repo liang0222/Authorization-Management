@@ -1,15 +1,16 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { History, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { PageHeader } from "@/components/app/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectItem } from "@/components/ui/select";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
-import { FilterBar, type FilterChip } from "@/components/app/filter-bar";
+import { FilterBar, FilterSelect, searchChips } from "@/components/app/filter-bar";
+import { resetFilters as clearFilters, setFilters, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ToneBadge } from "@/components/app/status-badge";
 import { AuditLogDrawer, type AuditLogRow } from "@/components/security/log-drawers";
@@ -34,6 +35,7 @@ const RESOURCE_TYPES = [
   { value: "role", label: "角色" },
   { value: "organization", label: "组织" },
   { value: "settings", label: "系统设置" },
+  { value: "backup_job", label: "备份作业" },
 ];
 
 const ACTION_PRESETS = [
@@ -59,20 +61,16 @@ function actionTone(action: string): "danger" | "warning" | "info" | "neutral" {
 
 function AuditLogsInner() {
   const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
+  const { params, page, pageSize, q } = useListQuery();
+  const chips = searchChips(q);
   const { hasPermission, session, status: sessionStatus } = useSession();
 
   const canRead = hasPermission("audit:read");
   const denied = sessionStatus === "ready" && !canRead;
 
-  const page = Number(params.get("page") ?? 1) || 1;
-  const pageSize = Number(params.get("pageSize") ?? 20) || 20;
-  const q = params.get("q") ?? "";
   const action = params.get("action") ?? "";
   const resourceType = params.get("resourceType") ?? "";
 
-  const [search, setSearch] = useState(q);
   const [actionInput, setActionInput] = useState(action);
   const [selected, setSelected] = useState<AuditLogRow | null>(null);
 
@@ -81,37 +79,18 @@ function AuditLogsInner() {
     canRead ? `/api/v1/admin/audit-logs${query}` : null,
   );
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
   const resetFilters = () => {
-    setSearch("");
     setActionInput("");
-    router.replace(pathname, { scroll: false });
+    clearFilters();
   };
 
-  const chips: FilterChip[] = [];
-  if (q) {
-    chips.push({
-      label: "搜索",
-      value: q,
-      onRemove: () => {
-        setSearch("");
-        updateParams((next) => next.delete("q"));
-      },
-    });
-  }
   if (action) {
     chips.push({
       label: "操作",
       value: ACTION_PRESETS.find((item) => item.value === action)?.label ?? action,
       onRemove: () => {
         setActionInput("");
-        updateParams((next) => next.delete("action"));
+        setFilters({ action: null });
       },
     });
   }
@@ -119,7 +98,7 @@ function AuditLogsInner() {
     chips.push({
       label: "资源",
       value: RESOURCE_TYPES.find((item) => item.value === resourceType)?.label ?? resourceType,
-      onRemove: () => updateParams((next) => next.delete("resourceType")),
+      onRemove: () => setFilters({ resourceType: null }),
     });
   }
 
@@ -211,86 +190,39 @@ function AuditLogsInner() {
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
         <FilterBar
-          searchValue={search}
-          onSearchChange={setSearch}
-          onSearchSubmit={() =>
-            updateParams((next) => {
-              if (search.trim()) next.set("q", search.trim());
-              else next.delete("q");
-              next.set("page", "1");
-            })
-          }
+          query={q}
           searchPlaceholder="按操作、资源类型或 request_id 搜索…"
           chips={chips}
           onReset={resetFilters}
           filters={
             <>
-              <Select
-                value={action || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") {
-                      next.delete("action");
-                      setActionInput("");
-                    } else {
-                      next.set("action", value);
-                      setActionInput(value);
-                    }
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[150px] text-xs" aria-label="按操作类型筛选">
-                  <SelectValue placeholder="全部操作" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部操作</SelectItem>
-                  {ACTION_PRESETS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="action" label="按操作类型筛选" allLabel="全部操作" width="w-[150px]" onChange={setActionInput}>
+                {ACTION_PRESETS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
 
               <Input
                 value={actionInput}
                 onChange={(event) => setActionInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter") return;
-                  updateParams((next) => {
-                    if (actionInput.trim()) next.set("action", actionInput.trim());
-                    else next.delete("action");
-                    next.set("page", "1");
-                  });
+                  setFilters({ action: actionInput.trim() });
                 }}
                 placeholder="或输入操作前缀 license."
                 className="h-8 w-[190px] font-mono text-xs"
                 aria-label="按操作名模糊筛选"
               />
 
-              <Select
-                value={resourceType || "all"}
-                onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("resourceType");
-                    else next.set("resourceType", value);
-                    next.set("page", "1");
-                  })
-                }
-              >
-                <SelectTrigger size="sm" className="h-8 w-[130px] text-xs" aria-label="按资源类型筛选">
-                  <SelectValue placeholder="全部资源" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部资源</SelectItem>
-                  {RESOURCE_TYPES.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <FilterSelect name="resourceType" label="按资源类型筛选" allLabel="全部资源" width="w-[130px]">
+                {RESOURCE_TYPES.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </FilterSelect>
             </>
           }
         />
@@ -341,20 +273,7 @@ function AuditLogsInner() {
               }
             />
             {data ? (
-              <PaginationBar
-                page={data.page}
-                pageCount={data.pageCount}
-                total={data.total}
-                pageSize={data.pageSize}
-                disabled={isLoading || isRefreshing}
-                onPageChange={(nextPage) => updateParams((next) => next.set("page", String(nextPage)))}
-                onPageSizeChange={(size) =>
-                  updateParams((next) => {
-                    next.set("pageSize", String(size));
-                    next.set("page", "1");
-                  })
-                }
-              />
+              <PaginationBar data={data} disabled={isLoading || isRefreshing} />
             ) : null}
           </>
         )}

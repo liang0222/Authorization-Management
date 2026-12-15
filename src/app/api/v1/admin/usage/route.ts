@@ -5,21 +5,7 @@ import { ApiError, okResponse } from "@/lib/http/api";
 import { PUBLIC_RATE_LIMITS } from "@/lib/domain/public-rate-limits";
 import { config } from "@/lib/config";
 
-/**
- * 开发者用量分析（规格 27.12 用量面板 / P1-6）。
- *
- * 三块内容，数据源各不相同，刻意分开取，避免一个慢查询拖垮整页：
- * - 延迟与错误分布：`api_request_logs` 聚合（P50/P95/P99 用 percentile_cont）；
- * - 配额水位：`rate_limit_buckets` 的**当前窗口**计数（这就是「配额用了多少」的真实来源，
- *   不能拿历史请求数去估）；
- * - 限流命中：`api_request_logs` 里 `response_status = 429` 的按天计数。
- *
- * 为什么不用 Prisma 的 aggregate：`percentile_cont` 是 PostgreSQL 窗口聚合，
- * Prisma 查询构造器表达不了，只能走 $queryRaw。参数一律 $n 绑定。
- *
- * 口径约定：days 按组织时区切日（与仪表盘、验证日志一致），而不是 UTC。
- */
-
+/** 用量按组织所在时区的自然日统计；所有查询共用同一个截止时刻。 */
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 /**
@@ -40,49 +26,18 @@ function parseDays(value: string | null): number {
   return days;
 }
 
-interface SqlFilters {
-  clause: string;
-  args: unknown[];
-  /** productId 的参数位（形如 `$3`）；没传 productId 时为 null。 */
-  productParam: string | null;
-}
+// $1 组织、$2 天数、$3 时区、$4 截止时刻、$5 可选产品。日期范围保留原始时间列以便使用索引。
+const TODAY = "($4::timestamptz AT TIME ZONE $3::text)::date";
+const USAGE_FILTER = `l.organization_id = $1::uuid
+  AND l.created_at >= ((${TODAY} - ($2::int - 1))::timestamp AT TIME ZONE $3::text)
+  AND l.created_at <= $4::timestamptz
+  AND ($5::uuid IS NULL OR l.product_id = $5::uuid)`;
 
-function buildFilters(organizationId: string, search: URLSearchParams, days: number): SqlFilters {
-  const args: unknown[] = [organizationId];
-  // 只统计公开 API（/api/v1/ 下的客户端端点）：管理后台自己的请求也在同一张表里，
-  // 混进来会把 P95 拉得毫无意义（后台页面一次加载就是十几个请求）。
-  const conditions: string[] = ["l.organization_id = $1::uuid"];
-
-  args.push(days);
-  conditions.push(`l.created_at >= now() - ($${args.length}::int || ' days')::interval`);
-
-  let productParam: string | null = null;
-  const productId = search.get("productId");
-  if (productId) {
-    if (!UUID_RE.test(productId)) {
-      throw new ApiError(400, "INVALID_REQUEST", "productId 必须是合法的 UUID");
-    }
-    args.push(productId);
-    productParam = `$${args.length}`;
-    conditions.push(`l.product_id = ${productParam}::uuid`);
-  }
-
-  return { clause: conditions.join(" AND "), args, productParam };
-}
-
-interface DailyRow {
-  day: string;
-  total: bigint;
-  succeeded: bigint;
+interface UsageRow {
+  day: string | null;
   client_errors: bigint;
   server_errors: bigint;
   rate_limited: bigint;
-  p50: number | null;
-  p95: number | null;
-  avg_latency: number | null;
-}
-
-interface LatencyRow {
   total: bigint;
   succeeded: bigint;
   p50: number | null;
@@ -119,7 +74,10 @@ interface ProductRow {
 }
 
 interface BucketRow {
-  bucket_key: string;
+  kind: "product" | "org";
+  target_id: string;
+  target: string;
+  scope: string;
   count: number;
   window_start: Date;
   expires_at: Date;
@@ -129,34 +87,19 @@ export async function GET(req: NextRequest) {
   return withAdmin(req, "verification:read", async ({ session, requestId }) => {
     const url = new URL(req.url);
     const days = parseDays(url.searchParams.get("days"));
-    const { clause, args, productParam } = buildFilters(session.organization.id, url.searchParams, days);
-    const timezone = session.organization.timezone ?? "UTC";
-
-    const [latencyRows, dailyRows, errorRows, routeRows, productRows] = await Promise.all([
-      prisma.$queryRawUnsafe<LatencyRow[]>(
-        `SELECT count(*)::bigint AS total,
-                count(*) FILTER (WHERE l.response_status < 400)::bigint AS succeeded,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p50,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p95,
-                percentile_cont(0.99) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p99,
-                avg(l.latency_ms)::float AS avg_latency,
-                max(l.latency_ms)::int AS max_latency
-         FROM api_request_logs l
-         WHERE ${clause}`,
-        ...args,
-      ),
-      // generate_series 补零：没有请求的那天也要出现在图上，否则折线会把两周画成两天。
-      //
-      // 这里刻意复用 $2（days）而不是传一个同值的新参数：PostgreSQL 要求每个 `$n`
-      // 都能从上下文推断类型，**一个从不被引用的参数会直接报
-      // 42P18 could not determine data type of parameter $n**。
-      prisma.$queryRawUnsafe<DailyRow[]>(
+    const productId = url.searchParams.get("productId") || null;
+    if (productId && !UUID_RE.test(productId)) {
+      throw new ApiError(400, "INVALID_REQUEST", "productId 必须是合法的 UUID");
+    }
+    const organizationId = session.organization.id;
+    const timezone = session.organization.timezone || "UTC";
+    // 使用带 Z 的 ISO 时间，避免原生查询的 Date 参数被 PostgreSQL 按会话时区重新解释。
+    const args = [organizationId, days, timezone, new Date().toISOString(), productId];
+    const [[latency, ...dailyRows], errorRows, routeRows, productRows, quota] = await Promise.all([
+      // 同一组日志同时生成汇总行（日期为空，排首位）和补齐空日期的每日统计。
+      prisma.$queryRawUnsafe<UsageRow[]>(
         `WITH days AS (
-           SELECT generate_series(
-             (date_trunc('day', now() AT TIME ZONE $${args.length + 1}::text) - (($${args.length}::int - 1) || ' days')::interval),
-             date_trunc('day', now() AT TIME ZONE $${args.length + 1}::text),
-             '1 day'
-           )::date AS day
+           SELECT ${TODAY} - n AS day FROM generate_series(0, $2::int - 1) n
          )
          SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
                 count(l.id)::bigint AS total,
@@ -167,16 +110,15 @@ export async function GET(req: NextRequest) {
                 count(l.id) FILTER (WHERE l.response_status = 429)::bigint AS rate_limited,
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p50,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p95,
+                percentile_cont(0.99) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p99,
+                max(l.latency_ms) AS max_latency,
                 avg(l.latency_ms)::float AS avg_latency
          FROM days d
-         LEFT JOIN api_request_logs l
-           ON (l.created_at AT TIME ZONE $${args.length + 1}::text)::date = d.day
-          AND l.organization_id = $1::uuid
-          ${productParam ? `AND l.product_id = ${productParam}::uuid` : ""}
-         GROUP BY d.day
-         ORDER BY d.day`,
+         LEFT JOIN api_request_logs l ON (l.created_at AT TIME ZONE $3::text)::date = d.day
+           AND ${USAGE_FILTER}
+         GROUP BY GROUPING SETS ((d.day), ())
+         ORDER BY d.day NULLS FIRST`,
         ...args,
-        timezone,
       ),
       prisma.$queryRawUnsafe<ErrorRow[]>(
         `SELECT COALESCE(l.error_code, 'HTTP_' || l.response_status) AS error_code,
@@ -184,7 +126,7 @@ export async function GET(req: NextRequest) {
                 count(*)::bigint AS count,
                 max(l.created_at) AS last_seen
          FROM api_request_logs l
-         WHERE ${clause} AND l.response_status >= 400
+         WHERE ${USAGE_FILTER} AND l.response_status >= 400
          GROUP BY COALESCE(l.error_code, 'HTTP_' || l.response_status)
          ORDER BY count(*) DESC, 1
          LIMIT 12`,
@@ -196,7 +138,7 @@ export async function GET(req: NextRequest) {
                 count(*) FILTER (WHERE l.response_status >= 500)::bigint AS server_errors,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p95
          FROM api_request_logs l
-         WHERE ${clause}
+         WHERE ${USAGE_FILTER}
          GROUP BY l.route, l.method
          ORDER BY count(*) DESC
          LIMIT 12`,
@@ -209,17 +151,14 @@ export async function GET(req: NextRequest) {
                 count(*) FILTER (WHERE l.response_status >= 500)::bigint AS server_errors,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY l.latency_ms)::float AS p95
          FROM api_request_logs l
-         LEFT JOIN products p ON p.id = l.product_id
-         WHERE ${clause}
+         LEFT JOIN products p ON p.id = l.product_id AND p.organization_id = l.organization_id
+         WHERE ${USAGE_FILTER}
          GROUP BY l.product_id, p.code, p.name
          ORDER BY count(*) DESC`,
         ...args,
       ),
+      loadQuota(organizationId, productId),
     ]);
-
-    const quota = await loadQuota(session.organization.id);
-
-    const latency = latencyRows[0];
     const total = Number(latency?.total ?? 0);
     const succeeded = Number(latency?.succeeded ?? 0);
     const round = (value: number | null | undefined) =>
@@ -250,7 +189,7 @@ export async function GET(req: NextRequest) {
           successCount: succeeded,
           // 0-1 的小数，保留 4 位；前端不再做除法，避免两个页面口径不同。
           successRate: total === 0 ? 0 : Math.round((succeeded / total) * 10_000) / 10_000,
-          requestsPerDay: days === 0 ? 0 : Math.round(total / days),
+          requestsPerDay: Math.round(total / days),
           latency: {
             p50: round(latency?.p50),
             p95: round(latency?.p95),
@@ -306,52 +245,37 @@ export async function GET(req: NextRequest) {
  * 与客户端拿到的 `RateLimit-Remaining` 响应头完全一致——而不是另算一个"估算值"。
  * 过期的桶（窗口已滚过）不参与统计，否则会显示一个永远 0% 的假水位。
  */
-async function loadQuota(organizationId: string) {
-  const prefix = `${config.deploymentEnv}:`;
-  const rows = await prisma.$queryRawUnsafe<BucketRow[]>(
-    `SELECT bucket_key, count, window_start, expires_at
-     FROM rate_limit_buckets
-     WHERE expires_at > now()
-       AND (bucket_key LIKE $1 OR bucket_key LIKE $2)`,
-    `${prefix}p:%`,
-    `${prefix}e:${organizationId}:%`,
-  );
-
-  // PUBLIC_RATE_LIMITS 是「路由 → 规则」的表，而 bucket_key 里存的是规则自带的 scope
-  // （challenge/activate/heartbeat…），所以这里必须按 rule.scope 建索引，不能按路由名。
+async function loadQuota(organizationId: string, productId: string | null) {
   const rules = Object.entries(PUBLIC_RATE_LIMITS).map(([route, rule]) => ({ route, ...rule }));
-  const limitByScope = new Map<string, number>(rules.map((rule) => [rule.scope, rule.limit]));
-  const windowByScope = new Map<string, number>(rules.map((rule) => [rule.scope, rule.windowSeconds]));
-
-  const productIds = new Set<string>();
-  for (const row of rows) {
-    const parsed = parseBucketKey(row.bucket_key, prefix);
-    if (parsed?.kind === "product") productIds.add(parsed.id);
-  }
-  const products = productIds.size
-    ? await prisma.products.findMany({
-        where: { id: { in: [...productIds] } },
-        select: { id: true, name: true, code: true },
-      })
-    : [];
-  const productName = new Map(products.map((item) => [item.id, item.name]));
+  const byScope = new Map(rules.map((rule) => [rule.scope, rule]));
+  // 先限定组织与可选产品，再按规则生成完整桶键，利用主键查当前窗口。
+  const rows = await prisma.$queryRawUnsafe<BucketRow[]>(
+    `WITH targets AS (
+       SELECT 'org' AS kind, $1::uuid AS target_id, '组织级' AS target, 'e' AS prefix
+       UNION ALL
+       SELECT 'product', id, name, 'p' FROM products
+       WHERE organization_id = $1::uuid AND ($2::uuid IS NULL OR id = $2::uuid)
+     )
+     SELECT t.kind, t.target_id, t.target, s.scope, b.count, b.window_start, b.expires_at
+     FROM targets t CROSS JOIN unnest($3::text[]) AS s(scope)
+     JOIN rate_limit_buckets b ON b.bucket_key = $4::text || ':' || t.prefix || ':' || t.target_id::text || ':' || s.scope
+     WHERE b.expires_at > now()`,
+    organizationId,
+    productId,
+    [...byScope.keys()],
+    config.deploymentEnv,
+  );
 
   const items = rows
     .map((row) => {
-      const parsed = parseBucketKey(row.bucket_key, prefix);
-      if (!parsed) return null;
-      const limit = limitByScope.get(parsed.scope);
-      const windowSeconds = windowByScope.get(parsed.scope);
-      // 规则表里没有的 scope 说明桶是旧版本留下的，直接不显示，免得给出错的额度。
-      if (limit === undefined || windowSeconds === undefined) return null;
-
+      const { limit, windowSeconds } = byScope.get(row.scope)!;
       const used = Number(row.count);
       const ratio = Math.round((used / limit) * 10_000) / 10_000;
       return {
-        scope: parsed.scope,
-        kind: parsed.kind,
-        target: parsed.kind === "product" ? (productName.get(parsed.id) ?? parsed.id) : "组织级",
-        targetId: parsed.id,
+        scope: row.scope,
+        kind: row.kind,
+        target: row.target,
+        targetId: row.target_id,
         limit,
         windowSeconds,
         used,
@@ -362,7 +286,6 @@ async function loadQuota(organizationId: string) {
         windowStart: row.window_start.toISOString(),
       };
     })
-    .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => b.usedRatio - a.usedRatio || a.scope.localeCompare(b.scope))
     .slice(0, 40);
 
@@ -373,28 +296,6 @@ async function loadQuota(organizationId: string) {
     hottest: hottest
       ? { scope: hottest.scope, target: hottest.target, usedRatio: hottest.usedRatio, level: hottest.level }
       : null,
-    rules: rules.map((rule) => ({
-      route: rule.route,
-      scope: rule.scope,
-      limit: rule.limit,
-      windowSeconds: rule.windowSeconds,
-    })),
+    rules,
   };
-}
-
-/** `sandbox:p:<uuid>:activations` → {kind:"product", id, scope} */
-function parseBucketKey(
-  key: string,
-  prefix: string,
-): { kind: "product" | "org"; id: string; scope: string } | null {
-  if (!key.startsWith(prefix)) return null;
-  const rest = key.slice(prefix.length);
-  const parts = rest.split(":");
-  if (parts[0] === "p" && parts.length === 3) {
-    return { kind: "product", id: parts[1], scope: parts[2] };
-  }
-  if (parts[0] === "e" && parts.length === 3) {
-    return { kind: "org", id: parts[1], scope: parts[2] };
-  }
-  return null;
 }

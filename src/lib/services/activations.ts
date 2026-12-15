@@ -7,6 +7,7 @@ import {
   canonicalChallengeMessageFor,
   canonicalChallengeMessageV1,
   issueActivationToken,
+  type ActivationTokenPayload,
   type CanonicalVersion,
 } from "@/lib/domain/activation-token";
 import { locateLicenseKey } from "@/lib/services/license-key-lookup";
@@ -52,7 +53,12 @@ export async function resolvePublicClient(clientId: string | null): Promise<Publ
   });
   // 凭证绑定部署环境（规格 27.3）：Sandbox 的 client_id 拿到生产调用必须失败，
   // 否则两套环境共用凭证，「隔离」只是文案。
-  if (!credential || credential.status !== "active" || credential.environment !== config.credentialEnvironment) {
+  if (
+    !credential ||
+    credential.status !== "active" ||
+    credential.environment !== config.credentialEnvironment ||
+    (credential.expires_at && credential.expires_at.getTime() <= Date.now())
+  ) {
     throw new ApiError(401, "CLIENT_AUTH_FAILED", "客户端标识无效或已停用");
   }
   if (credential.products.status !== "active") {
@@ -68,15 +74,71 @@ export async function resolvePublicClient(clientId: string | null): Promise<Publ
   };
 }
 
-async function assertScope(client: PublicClient, scope: string): Promise<void> {
+export async function assertPublicClientScope(client: PublicClient, scope: string): Promise<void> {
   const credential = await prisma.product_credentials.findUnique({
     where: { id: client.credentialId },
-    select: { scopes: true },
+    select: { scopes: true, status: true, environment: true, expires_at: true },
   });
-  if (!credential?.scopes.includes(scope)) {
+  if (
+    !credential ||
+    credential.status !== "active" ||
+    credential.environment !== config.credentialEnvironment ||
+    (credential.expires_at && credential.expires_at.getTime() <= Date.now())
+  ) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "客户端标识无效或已停用");
+  }
+  if (!credential.scopes.includes(scope)) {
     // 凭证是有效的，只是没有这个 scope —— 属授权问题而非认证失败。
     // 用 FORBIDDEN 才能让「一个 code 一个状态码」成立（CLIENT_AUTH_FAILED 固定 401）。
     throw apiError("FORBIDDEN", `该客户端缺少 scope：${scope}`);
+  }
+}
+
+/** Verify a device access token is bound to the authenticated public client. */
+export async function assertActivationTokenBinding(
+  client: PublicClient,
+  token: ActivationTokenPayload,
+  options: { scope?: string; requireCurrent?: boolean } = {},
+): Promise<void> {
+  if (options.scope) await assertPublicClientScope(client, options.scope);
+  if (token.pid !== client.productId) {
+    throw new ApiError(422, "PRODUCT_MISMATCH", "令牌与客户端标识不匹配");
+  }
+  if (token.org !== client.organizationId) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "令牌无效");
+  }
+
+  const activation = await prisma.activations.findFirst({
+    where: { id: token.aid, organization_id: token.org },
+    select: { product_id: true, device_id: true, token_version: true, status: true },
+  });
+  if (!activation) throw new ApiError(401, "CLIENT_AUTH_FAILED", "激活记录已失效");
+  if (activation.product_id !== client.productId) {
+    throw new ApiError(422, "PRODUCT_MISMATCH", "令牌与客户端标识不匹配");
+  }
+  if (
+    activation.device_id !== token.did ||
+    (options.requireCurrent !== false &&
+      (activation.token_version !== token.ver || activation.status !== "active"))
+  ) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "访问令牌已失效或已轮换");
+  }
+}
+
+/** Refresh tokens carry no client claims, so verify their stored activation against X-Client-ID. */
+export async function assertRefreshTokenBinding(client: PublicClient, refreshToken: string): Promise<void> {
+  const row = await prisma.activation_refresh_tokens.findUnique({
+    where: { token_hash: hashRefreshToken(refreshToken) },
+    select: {
+      organization_id: true,
+      activations: { select: { organization_id: true, product_id: true } },
+    },
+  });
+  if (!row || row.organization_id !== client.organizationId || row.activations.organization_id !== client.organizationId) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 无效");
+  }
+  if (row.activations.product_id !== client.productId) {
+    throw new ApiError(422, "PRODUCT_MISMATCH", "refresh_token 与客户端标识不匹配");
   }
 }
 
@@ -90,7 +152,7 @@ export async function createChallenge(
     publicKey: string;
   },
 ) {
-  await assertScope(client, "activation:create");
+  await assertPublicClientScope(client, "activation:create");
   let publicKeyDer: Buffer;
   try {
     publicKeyDer = Buffer.from(input.publicKey, "base64url");
@@ -194,7 +256,7 @@ export async function activate(
   client: PublicClient,
   input: ActivateInput,
 ): Promise<ActivationResponse> {
-  await assertScope(client, "activation:create");
+  await assertPublicClientScope(client, "activation:create");
 
   const challenge = await prisma.activation_challenges.findUnique({
     where: { challenge_id: input.challengeId },
@@ -270,6 +332,23 @@ export async function activate(
     `;
     if (locked.length === 0) throw new ApiError(422, "LICENSE_INVALID", "授权不存在");
 
+    // 消费挑战必须是数据库条件更新。单靠事务外的 consumed_at 预查会让两个使用不同
+    // 幂等键的并发请求都通过预查，尤其是同一授权被设备重试激活的路径。
+    const consumedChallenge = await tx.$queryRaw<Array<{ id: string }>>`
+      UPDATE activation_challenges
+      SET consumed_at = clock_timestamp()
+      WHERE id = ${challenge.id}::uuid
+        AND organization_id = ${client.organizationId}::uuid
+        AND product_id = ${client.productId}::uuid
+        AND device_instance_id = ${input.deviceInstanceId}
+        AND consumed_at IS NULL
+        AND expires_at > clock_timestamp()
+      RETURNING id
+    `;
+    if (consumedChallenge.length === 0) {
+      throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "设备挑战已被消费或过期，请重新申请");
+    }
+
     const fresh = await tx.licenses.findUnique({
       where: { id: license.id },
       include: { products: true },
@@ -315,10 +394,6 @@ export async function activate(
       const rotated = await tx.activations.update({
         where: { id: existing.id },
         data: { token_version: { increment: 1 }, last_seen_at: now },
-      });
-      await tx.activation_challenges.update({
-        where: { id: challenge.id },
-        data: { consumed_at: now },
       });
       const refresh = await issueRefreshToken(tx, {
         organizationId: client.organizationId,
@@ -417,11 +492,6 @@ export async function activate(
         data: { first_redeemed_at: now },
       });
     }
-
-    await tx.activation_challenges.update({
-      where: { id: challenge.id },
-      data: { consumed_at: now },
-    });
 
     await tx.activation_events.create({
       data: {
@@ -673,12 +743,26 @@ export async function heartbeat(tokenPayload: {
 }
 
 /** 3b. refresh token 心跳（v1.5 通道）：轮换 refresh token 并返回新访问令牌。 */
-export async function heartbeatWithRefreshToken(refreshToken: string): Promise<HeartbeatResponse> {
+export async function heartbeatWithRefreshToken(
+  client: PublicClient,
+  refreshToken: string,
+): Promise<HeartbeatResponse> {
+  await assertPublicClientScope(client, "activation:heartbeat");
   const row = await prisma.activation_refresh_tokens.findUnique({
     where: { token_hash: hashRefreshToken(refreshToken) },
     select: { organization_id: true, activation_id: true },
   });
-  if (!row) throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 无效");
+  if (!row || row.organization_id !== client.organizationId) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 无效");
+  }
+  const activation = await prisma.activations.findFirst({
+    where: { id: row.activation_id, organization_id: row.organization_id },
+    select: { product_id: true },
+  });
+  if (!activation) throw new ApiError(401, "CLIENT_AUTH_FAILED", "激活记录已失效");
+  if (activation.product_id !== client.productId) {
+    throw new ApiError(422, "PRODUCT_MISMATCH", "refresh_token 与客户端标识不匹配");
+  }
   return coreHeartbeat(row.activation_id, row.organization_id, { refreshToken });
 }
 
@@ -777,14 +861,29 @@ export async function deactivate(
 
 /** 4b. refresh token 解绑（v1.5 通道）：规格 4.9 的请求体只有 refresh_token。 */
 export async function deactivateWithRefreshToken(
+  client: PublicClient,
   refreshToken: string,
   reason: string | null,
 ): Promise<DeactivateResponse> {
+  await assertPublicClientScope(client, "activation:deactivate");
   const row = await prisma.activation_refresh_tokens.findUnique({
     where: { token_hash: hashRefreshToken(refreshToken) },
-    select: { organization_id: true, activation_id: true, used_at: true, revoked_at: true, expires_at: true },
+    select: {
+      organization_id: true,
+      activation_id: true,
+      used_at: true,
+      revoked_at: true,
+      expires_at: true,
+      activations: { select: { product_id: true } },
+    },
   });
-  if (!row) throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 无效");
+  if (!row || row.organization_id !== client.organizationId) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 无效");
+  }
+  if (row.activations.product_id !== client.productId) {
+    throw new ApiError(422, "PRODUCT_MISMATCH", "refresh_token 与客户端标识不匹配");
+  }
+  if (row.used_at) throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 已被轮换");
   if (row.revoked_at || row.expires_at.getTime() <= Date.now()) {
     throw new ApiError(401, "CLIENT_AUTH_FAILED", "refresh_token 已失效");
   }
@@ -839,7 +938,7 @@ export async function entitlementsFor(tokenPayload: { aid: string; org: string }
 
 /** 非绑定预检查：只判断授权码是否可用，不创建激活记录。 */
 export async function validateLicenseKey(client: PublicClient, licenseKey: string) {
-  await assertScope(client, "license:validate");
+  await assertPublicClientScope(client, "license:validate");
   const located = await locateLicenseKey(licenseKey);
   const row = located
     ? await prisma.license_keys.findUnique({

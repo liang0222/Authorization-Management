@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -94,15 +94,6 @@ export function CreateProductDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-
-  useEffect(() => {
-    if (!open) {
-      setForm(EMPTY_FORM);
-      setError(null);
-      setFieldErrors({});
-      setSubmitting(false);
-    }
-  }, [open]);
 
   const patch = (next: Partial<ProductFormValues>) => setForm((prev) => ({ ...prev, ...next }));
 
@@ -323,23 +314,6 @@ export function EditProductDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-
-  useEffect(() => {
-    if (!open) return;
-    setForm({
-      code: product.code,
-      name: product.name,
-      description: product.description ?? "",
-      productType: product.type,
-      currentVersion: product.currentVersion ?? "",
-      supportedPlatforms: product.supportedPlatforms ?? [],
-      heartbeatIntervalSeconds: product.heartbeatIntervalSeconds,
-      accessTokenTtlSeconds: product.accessTokenTtlSeconds,
-    });
-    setStatus(product.status);
-    setError(null);
-    setFieldErrors({});
-  }, [open, product]);
 
   const patch = (next: Partial<ProductFormValues>) => setForm((prev) => ({ ...prev, ...next }));
 

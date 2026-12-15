@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { withAdmin } from "@/lib/auth/guard";
 import { cursorFields, okResponse, readJson, readListQuery } from "@/lib/http/api";
-import { queryLicenses } from "@/lib/services/license-list";
+import { queryLicenses, readLicenseFilters } from "@/lib/services/license-list";
 import { issueLicense, type ActorContext } from "@/lib/services/licenses";
 
 const durationSchema = z.discriminatedUnion("unit", [
@@ -33,23 +33,12 @@ const issueSchema = z.object({
 
 export async function GET(req: NextRequest) {
   return withAdmin(req, "license:read", async ({ session, requestId }) => {
-    const url = new URL(req.url);
-    const query = readListQuery(url);
-    const adminStatus = url.searchParams.getAll("adminStatus");
+    const query = readListQuery(new URL(req.url));
     const result = await queryLicenses(session.organization.id, {
+      ...readLicenseFilters(query.raw),
       page: query.page,
       pageSize: query.pageSize,
       offset: query.skip,
-      q: query.q,
-      sort: query.sort,
-      order: query.order,
-      productId: url.searchParams.get("productId") ?? undefined,
-      customerId: url.searchParams.get("customerId") ?? undefined,
-      adminStatus: adminStatus.length > 0 ? adminStatus : undefined,
-      effectiveStatus: url.searchParams.get("effectiveStatus") ?? undefined,
-      expiringInDays: Number(url.searchParams.get("expiringInDays") ?? 0) || undefined,
-      createdFrom: url.searchParams.get("createdFrom") ?? undefined,
-      createdTo: url.searchParams.get("createdTo") ?? undefined,
     });
     return okResponse(
       {

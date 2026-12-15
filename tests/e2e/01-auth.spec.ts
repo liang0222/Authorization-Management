@@ -16,7 +16,7 @@ test.describe("登录与访问控制", () => {
 
   test("错误密码给出统一提示，不泄露账号是否存在", async ({ page }) => {
     await page.goto("/login");
-    await page.getByLabel("邮箱").fill("owner@xinglan.dev");
+    await page.getByLabel("邮箱").fill("owner@example.invalid");
     await page.getByLabel("密码").fill("wrong-password-123");
     await page.getByRole("button", { name: "登录" }).click();
     // 服务端对「密码错误」和「账号不存在」返回同一句提示
@@ -25,8 +25,8 @@ test.describe("登录与访问控制", () => {
 
   test("正确凭据登录后进入数据总览，并可退出登录", async ({ page }) => {
     await page.goto("/login?next=/app/licenses");
-    await page.getByLabel("邮箱").fill("owner@xinglan.dev");
-    await page.getByLabel("密码").fill("License#2026");
+    await page.getByLabel("邮箱").fill("owner@example.invalid");
+    await page.getByLabel("密码").fill("DEMO_ONLY_NotForProd_2026");
     await page.getByRole("button", { name: "登录" }).click();
 
     await expect(page).toHaveURL(/\/app\/licenses$/);

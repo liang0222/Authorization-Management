@@ -1,13 +1,9 @@
 "use client";
 
 import { useMemo } from "react";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
-  Building2,
   FileKey,
-  LayoutDashboard,
-  Package,
   PlusCircle,
   RefreshCcw,
   Search,
@@ -124,7 +120,6 @@ export function CommandMenu({
   onOpenChange: (open: boolean) => void;
   onNavigate: (href: string) => void;
 }) {
-  const router = useRouter();
   const { session } = useSession();
 
   const navItems = useMemo(
@@ -147,7 +142,6 @@ export function CommandMenu({
     onOpenChange(false);
     // 同一路由的 query 变化需要 router.push，onNavigate 由调用方提供
     onNavigate(href);
-    router.refresh();
   };
 
   return (
@@ -197,5 +191,3 @@ export function CommandMenu({
     </CommandDialog>
   );
 }
-
-export const COMMAND_ICONS = { Building2, LayoutDashboard, Package };

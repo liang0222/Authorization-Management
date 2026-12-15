@@ -74,17 +74,6 @@ export function AdminStatusBadge({ status }: { status: LicenseAdminStatus }) {
   );
 }
 
-const RECORD_STATUS_LABEL: Record<string, string> = {
-  active: "启用",
-  disabled: "已禁用",
-  archived: "已归档",
-};
-
-export function RecordStatusBadge({ status }: { status: string }) {
-  const tone: Tone = status === "active" ? "success" : status === "disabled" ? "warning" : "neutral";
-  return <ToneBadge tone={tone}>{RECORD_STATUS_LABEL[status] ?? status}</ToneBadge>;
-}
-
 const ACTIVATION_LABEL: Record<string, string> = {
   active: "绑定中",
   released: "已解绑",

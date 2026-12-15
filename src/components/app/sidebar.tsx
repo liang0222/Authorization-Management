@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Building2,
   ChartNoAxesColumn,
@@ -187,14 +187,20 @@ export function Sidebar({
 
 /** 折叠状态持久化（刷新后保持用户选择）。 */
 export function useSidebarCollapsed(): [boolean, (next: boolean) => void] {
-  const [collapsed, setCollapsed] = useState(false);
-  useEffect(() => {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    if (stored === "1") setCollapsed(true);
-  }, []);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return typeof window !== "undefined" && window.localStorage.getItem(STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const update = (next: boolean) => {
     setCollapsed(next);
-    window.localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // 浏览器禁用本地存储时，折叠状态仅在当前页面有效。
+    }
   };
   return [collapsed, update];
 }

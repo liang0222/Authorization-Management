@@ -4,7 +4,10 @@ import { DocsSection, EndpointLine, ParamsTable } from "@/components/developers/
 import { CodeBlock } from "@/components/developers/code-block";
 import { endpointsFromSpec } from "@/lib/developers/llms-generator";
 
-export const metadata: Metadata = { title: "API 参考" };
+export const metadata: Metadata = {
+  title: "软件授权 API v1 接口参考",
+  description: "按端点查看软件授权校验、设备激活、心跳、解绑和权限查询的请求参数、响应字段与示例。",
+};
 
 const ENVELOPE = `{
   "ok": true,

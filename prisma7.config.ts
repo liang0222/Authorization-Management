@@ -3,7 +3,7 @@
 import { defineConfig } from "prisma/config";
 
 const DEV_DATABASE_URL =
-  "postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public";
+  "postgresql://licensing:local_dev_placeholder_only@127.0.0.1:55432/licensing?schema=public";
 
 export default defineConfig({
   schema: "prisma/schema.prisma",

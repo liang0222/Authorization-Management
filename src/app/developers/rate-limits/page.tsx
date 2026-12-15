@@ -3,7 +3,10 @@ import { DocsHeader } from "@/components/developers/docs-shell";
 import { DocsSection } from "@/components/developers/endpoint";
 import { CodeBlock } from "@/components/developers/code-block";
 
-export const metadata: Metadata = { title: "限流" };
+export const metadata: Metadata = {
+  title: "授权 API 限流配额与 429 重试",
+  description: "查看各个授权接口的调用配额，读取限流响应头，使用 Retry-After 安排重试。",
+};
 
 const LIMITS = [
   { scope: "POST /activation-challenges", limit: "30 次 / 分", note: "激活入口，防刷挑战" },

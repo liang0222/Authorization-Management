@@ -1,260 +1,104 @@
-# 授权系统部署教程（从 GitHub 全新部署到上线）
+# 授权系统部署教程
 
-> 本教程只讲一条路：**一台全新服务器 + 从 GitHub 拉代码 + 全新数据上线**。
-> 这是 2026-11-13 在一台 Debian 12 小机器（2 vCPU / 2 GiB 内存）上真实跑通的流程，
-> 命令与输出都是实测的。从零到能登录后台约 15–30 分钟，主要耗时在装依赖与构建。
->
-> 另外两份文档的分工：
->
-> - [`DEPLOY-v15.md`](DEPLOY-v15.md)：迁移/恢复 dump 的路线、每个参数的深挖、完整排障表——当参考手册查。
-> - [`v15-runbook.md`](v15-runbook.md)：上线之后的日常运维。
->
-> **哪些能照抄、哪些必须换**（与 DEPLOY-v15 同一口径）：
->
-> | 类别 | 处理方式 |
-> | --- | --- |
-> | 目录结构、命令、nginx 配置骨架、验证命令 | **照抄** |
-> | 域名、服务器 IP | **换成你自己的** |
-> | 管理员口令 | **部署时自备强口令**，绝不写进仓库、文档与聊天记录 |
-> | 4 把密钥、数据库口令 | **必须在服务器上现场生成**，绝不复制任何现成值 |
+本文说明如何在一台 Linux 服务器上从 GitHub 部署全新生产实例，创建首位管理员并完成业务验收。systemd 方案使用部署脚本生成生产配置、管理 PostgreSQL 16 容器、执行数据库迁移与核心首启。Docker Compose 是另一条独立路线，见第 10 节。
 
-部署完成后的形态：
+已有生产数据库的版本更新请按第 9 节操作。换服务器或恢复数据库快照时，请先读[服务器恢复手册](SERVER-RESTORE.md)和[部署参考手册](DEPLOY-v15.md)。部署脚本不迁移旧服务器的业务数据或密钥。
 
-| 组件 | 形态 | 监听 |
-| --- | --- | --- |
-| 授权系统应用 | systemd 服务 `licensing-saas`（仓库自带脚本安装） | `127.0.0.1:3100`（只绑回环） |
-| PostgreSQL 16 | Docker 容器 `licensing-pg` | `127.0.0.1:55432`（只绑回环） |
-| nginx | 反向代理 | `80`（有域名后加 `443`） |
+## 1. 准备服务器
 
----
+- Debian 12/13 或兼容 Linux，root/sudo 权限，能访问 GitHub 和软件源。
+- 建议至少 2 vCPU、4 GiB 内存和 40 GiB 磁盘。低内存主机应配置 swap，首次构建会占用较多内存。
+- 安装 Node.js 22 或更高版本、npm 10 或更高版本、Docker、Git、curl、OpenSSL、nginx，以及 PostgreSQL 16 客户端工具。系统服务账号也须能执行 Node.js 和 npm，应用用户运行备份时须能执行 pg_dump。
+- 一个指向服务器公网 IP 的域名。脚本要求使用 HTTPS 根地址。上线前准备好该域名，80/443 端口要能从公网访问。
+- 一套与任何现有安装无关的管理员邮箱和强口令。口令按应用策略至少 10 个字符并包含字母和数字。
+- 部署脚本需要 root 权限安装 systemd 单元。以下命令按 root shell 编写，普通登录账号先运行 sudo -i。
 
-## 0. 准备清单
+先安装常用系统包、Node.js 和 Docker。PostgreSQL 客户端须为 16 主版本，宿主机运行备份任务的服务账号也要能执行它。
 
-- 一台 Debian 12（或同系）服务器，root 或 sudo 权限。配置下限：2 vCPU / 2 GiB 内存
-  （内存小于 4 GiB 时确认有 swap，今天这台是 2 GiB + 10 GiB swap，构建能过但慢）/ 磁盘 20 GiB 以上。
-- 能访问 GitHub（克隆仓库）与软件源（装 Node、Docker、nginx）。
-- 一个管理员口令（≥12 位、含大小写/数字/符号，过应用自带口令策略即可），部署第 5 步用。
-- 域名（可选，随时后补）：没有域名也能先用 IP 把站点跑起来预览，HTTPS 等域名到位再配（第 8 步）。
+~~~bash
+apt-get update
+apt-get install -y git curl ca-certificates openssl nginx
 
----
-
-## 1. 机器初始化
-
-```bash
-apt-get update && apt-get install -y git curl openssl
-```
-
-### 1.1 Node.js 22（宿主机要装，部署脚本在本机跑构建）
-
-```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt-get install -y nodejs
-node -v   # 期望 v22.x
-```
-
-### 1.2 Docker（跑 PostgreSQL 容器）
-
-```bash
+node -v
+npm -v
 docker --version || curl -fsSL https://get.docker.com | sh
 systemctl enable --now docker
-```
+~~~
 
-### 1.3 防火墙与时区
+先按 [PostgreSQL 官方 Debian 安装说明](https://www.postgresql.org/download/linux/debian/) 添加官方 PGDG 仓库，再安装 16 主版本客户端。生产备份由应用服务调用宿主机上的 PostgreSQL 工具。确认 DNS 和防火墙已允许 SSH、HTTP 与 HTTPS。不要将 PostgreSQL 端口开放到公网。
 
-```bash
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow 22/tcp    # SSH
-ufw allow 80/tcp    # HTTP
-ufw allow 443/tcp   # HTTPS（先放行，配证书时直接用）
-ufw enable
+~~~bash
+apt-get install -y postgresql-client-16
+pg_dump --version
+~~~
 
-timedatectl set-timezone Asia/Shanghai
-```
+## 2. 获取代码
 
-> SSH 爆破在这类公网机器上几分钟内就会出现，建议再装 fail2ban 并启用 sshd jail：
-> `apt-get install -y fail2ban && systemctl enable --now fail2ban`。
+仓库目前公开，可直接使用 HTTPS 克隆。公开仓库不需要在服务器上配置个人访问令牌。
 
----
-
-## 2. 拉取代码
-
-```bash
+~~~bash
 mkdir -p /opt/licensing
 git clone https://github.com/liang0222/Authorization-Management.git /opt/licensing/app
 cd /opt/licensing/app
-git log --oneline -1   # 确认在预期的提交上
-```
+git log --oneline -1
+~~~
 
-> 没有 GitHub 直连时，用 git bundle 在能联网的机器上打包再搬运，校验 sha256 后
-> `git clone <bundle>`，流程与校验方法见 [`DEPLOY-v15.md`](DEPLOY-v15.md) §2.2。
+## 3. 配好域名
 
----
+给服务域名添加指向服务器的 A 记录，并确认 DNS 查询 license.example.com 返回服务器 IP。下面所有 license.example.com 都换成实际域名。反向代理在第 6 节配置，先确保公网可访问 80 与 443 端口。
 
-## 3. 写生产环境文件（先于部署脚本）
+## 4. 部署 systemd 生产实例并创建管理员
 
-部署脚本会生成 `/etc/licensing-saas/production.env`，但它的**默认数据库口令是开发值**
-`licensing_dev_pw`——生产不能用。所以先手工把这份文件写好（脚本发现文件已存在就会沿用），
-密钥全部在服务器上现场生成、不经任何聊天与文档：
+执行脚本前，确认目标机上没有同名的旧数据库容器或数据卷。如果已有安装，请跳到第 9 节。
 
-```bash
-mkdir -p /etc/licensing-saas && chmod 750 /etc/licensing-saas
-gen() { openssl rand -base64 "$1" | tr '+/' '-_' | tr -d '='; }
-DBPW=$(openssl rand -hex 24)
-cat > /etc/licensing-saas/production.env <<EOF
-DEPLOYMENT_ENV=production
-LICENSE_DB_URL=postgresql://licensing:${DBPW}@127.0.0.1:55432/licensing?schema=public
-SIGNING_KEY_DIR=.keys-prod
-BACKUP_LOCAL_DIR=.backups-prod
-APP_BASE_URL=http://127.0.0.1:3100
-ASSERTION_AUDIENCE=license-api
-DEV_MAIL_SINK=false
-
-SESSION_SECRET=$(gen 32)
-SECRETBOX_KEY=$(gen 32)
-BACKUP_ENCRYPTION_KEY=$(gen 32)
-LICENSE_HMAC_PEPPER=$(gen 32)
-LICENSE_HMAC_PEPPER_VERSION=v2
-LICENSE_HMAC_PEPPER_LEGACY=dev-only-license-hmac-pepper-please-change-in-production
-LICENSE_HMAC_PEPPER_LEGACY_VERSION=v1
-METRICS_TOKEN=$(gen 24)
-
-PUBLIC_API_BASE_URL=
-PUBLIC_SANDBOX_API_BASE_URL=
-EOF
-chmod 600 /etc/licensing-saas/production.env
-```
-
-逐项说明（只列容易填错的）：
-
-| 变量 | 说明 |
-| --- | --- |
-| `LICENSE_DB_URL` | 端口 `55432` 与第 4 步脚本创建的容器一致；口令就是上面生成的 `DBPW`，脚本会从这串里解析出口令去建容器 |
-| `SIGNING_KEY_DIR=.keys-prod` | 签名私钥目录（相对代码目录）。生产必须用独立目录，不能用默认 `.keys`（自检会 FAIL） |
-| `APP_BASE_URL` | 先填内网地址；第 8 步对外发布时改成正式地址并重启服务 |
-| `LICENSE_HMAC_PEPPER_LEGACY` | v1 兼容行：给老版本签发的授权码留的校验通道，全新部署没有 v1 数据，保留模板原样即可 |
-| `DEV_MAIL_SINK=false` | 生产必须 false，否则邮件被吞进日志不真发 |
-
----
-
-## 4. 一键部署
-
-```bash
+~~~bash
+set -euo pipefail
+umask 077
 cd /opt/licensing/app
-./scripts/deploy-bootstrap.sh --with-docker-pg
-```
+APP_BASE_URL=https://license.example.com ./scripts/deploy-bootstrap.sh --with-docker-pg --init-core
+~~~
 
-它按顺序做十件事：环境预检（root / Node ≥ 22）→ 沿用第 3 步的 env → 起 PostgreSQL 容器
-→（无 dump 时跳过恢复）→ `npm ci` + 生成 Prisma Client → 跑全部迁移 → 检查/修复签名密钥
-→ 生产构建 → 安装并启动 systemd 单元 → 真验证（探活接口逐项打）。
+按提示输入管理员邮箱和口令。口令在提示时读取，不回显到终端，也不写入命令历史。不要在 shell 命令里直接附上口令。
 
-两个实测会遇到的情况：
+该脚本面向新空库，会为此安装创建 /etc/licensing-saas/production.env，现场生成数据库口令、会话与数据加密密钥，配置 systemd 服务用户和目录，然后执行 npm ci、Prisma Client 生成、数据库迁移、生产构建、核心首启与服务探测。新建配置的权限是 0600。生产密钥和签名私钥位于 /var/lib/licensing-saas/ 下的独立目录，部署前后都应将该目录与环境文件纳入离线保护。
 
-1. **「PG 30 秒内没就绪」然后脚本退出**：小机器上首次拉镜像 + 初始化数据库超过脚本的
-   30 秒等待窗口。不是故障——`docker ps` 确认容器在跑、`docker exec licensing-pg pg_isready`
-   返回 `accepting connections` 后，**直接重跑同一条命令**即可，脚本是幂等的，会接着往下走。
-2. **第 10 步真验证里 `/health/ready` 是 503、`signing_keys` 是 `no_active_signing_key`**：
-   这是全新部署的**预期中间状态**——库里还没有任何签名密钥。下一步初始化数据后自动变 200。
+脚本会在数据库中只建一个组织、一个 owner 管理员、产品与套餐骨架以及一把组织级签名密钥。它不会添加客户、授权、设备、演示用户或产品 API 凭证，不会清空已有数据。core 首启会检查目标库尚未初始化，已初始化的库不能重复首启。
 
-构建很吃内存：2 GiB 机器上靠 swap 能过（实测编译约 30 秒 + 类型检查约 1 分钟）。
-若构建 OOM 被杀，先确认 swap 在（`free -h`），再重跑脚本。
+生产身份下的默认种子模式是受保护的全量演示种子。部署脚本的 --init-core 会显式选择只用于空库的 core 模式，不需要设置 ALLOW_DEMO_SEED。不要在生产已有库执行不带 SEED_MODE=core 的 npm run db:seed，它会清空业务表并灌入演示数据。
 
+脚本完成后，生产环境文件位于 /etc/licensing-saas/production.env，服务名为 licensing-saas，应用默认只监听 127.0.0.1:3100，PostgreSQL 默认容器名为 licensing-pg、仅映射到本机回环地址。
 
----
+运行生产配置检查，期望 9 项全部通过：
 
-## 5. 初始化数据：干净首启（只建管理员，不灌演示数据）
-
-```bash
-cd /opt/licensing/app
-set -a; . /etc/licensing-saas/production.env; set +a
-ALLOW_DEMO_SEED=true SEED_MODE=core SEED_CORE_ADMIN_PASSWORD='<你的管理员口令>' npm run db:seed
-```
-
-- 为什么还要 `ALLOW_DEMO_SEED=true`：seed 有生产护栏——识别到生产身份默认拒绝执行，
-  这是防误灌的闸，不是 bug。显式给它，是你在明知后果的情况下放行这一次。
-- 干净首启的默认值（都可经环境变量覆盖）：
-
-  | 项 | 默认值 | 覆盖变量 |
-  | --- | --- | --- |
-  | 组织名 | 子铭科技有限公司 | `SEED_CORE_ORG_NAME` |
-  | 组织 slug | `ziming` | `SEED_CORE_ORG_SLUG` |
-  | 管理员邮箱 | `admin@zming.de` | `SEED_CORE_ADMIN_EMAIL` |
-  | 管理员显示名 | `Admin` | `SEED_CORE_ADMIN_NAME` |
-
-- 口令**没有默认值**：`SEED_CORE_ADMIN_PASSWORD` 必填且必须过口令策略，不合规
-  （含误用演示域名 `@xinglan.dev`、演示显示名）在清空数据**之前**就会被拒绝执行。
-- 它只建：1 个组织、1 个管理员（owner 角色）、签名密钥、4 个产品与 20 个套餐骨架、
-  产品凭证。**不建**任何客户、授权、激活、Webhook 与日志——后台打开就是干净的。
-
-期望输出（一行汇总）：
-
-```
-干净首启完成：1 个组织（子铭科技有限公司）、1 个管理员（admin@zming.de）、4 个产品与套餐骨架、签名密钥已生成；未灌演示客户/授权/激活/Webhook/日志。
-```
-
-复核一遍库里只有骨架：
-
-```bash
-docker exec licensing-pg psql -U licensing -d licensing -c \
-  "select (select count(*) from users) 管理员, (select count(*) from customers) 客户, (select count(*) from licenses) 授权;"
-# 期望：管理员 1、客户 0、授权 0
-```
-
-> 开发/演示才用全量种子（`npm run db:seed` 不带 `SEED_MODE`）：它灌 14 个演示客户、
-> 240 份授权和三个演示账号（`owner@`/`ops@`/`audit@xinglan.dev`，口令是公开的
-> `License#2026`）。**生产不要用**——要用也必须随后把三个账号的邮箱与显示名一起改掉
-> 再改口令，原因与 SQL 在 [`DEPLOY-v15.md`](DEPLOY-v15.md) §4.2。
-
----
-
-## 6. 启动前自检：check:prod-env
-
-```bash
+~~~bash
 cd /opt/licensing/app
 npm run check:prod-env -- --env-file /etc/licensing-saas/production.env
-```
+~~~
 
-九项逐项输出 PASS/FAIL（只报结论，绝不打印密钥值）。此时**唯一允许 FAIL 的是
-`APP_BASE_URL`**（还不是 https，第 8 步配完域名后自动消除）；其余八项——四把密钥非默认值、
-`DEPLOYMENT_ENV=production`、`DEV_MAIL_SINK=false`、`SIGNING_KEY_DIR` 独立、数据库口令
-非开发值——必须全 PASS，任何一项 FAIL 先修 env 再往下走。
+此检查只报配置结论，不显示密钥本身。忘记或改动生产密钥可能导致会话、数据解密或授权验签中断。数据库迁移、密钥目录与服务账号权限有问题时，先查看 journalctl -u licensing-saas -n 100 --no-pager。
 
----
+## 5. 检查本机服务
 
-## 7. 验证服务真的活着
+~~~bash
+systemctl is-active licensing-saas
+curl -i http://127.0.0.1:3100/health/live
+curl -i http://127.0.0.1:3100/health/ready
+curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3100/login
+curl -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3100/
+~~~
 
-```bash
-systemctl is-active licensing-saas        # 期望 active
-curl -s http://127.0.0.1:3100/health/live   # 期望 {"status":"ok",...} 一类 200 响应
-curl -s http://127.0.0.1:3100/health/ready  # 期望 {"status":"ready","checks":{"database":null,"signing_keys":null}}
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3100/login   # 期望 200
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3100/        # 期望 307（跳 /app/dashboard，设计如此）
-```
+预期服务为 active；/health/live 与 /health/ready 返回 200；/login 返回 200；/ 返回 307 并转到 /app/dashboard。ready 应报告数据库和当前签名私钥均可用。部署脚本也会检查就绪、存活和登录页面。
 
-`ready` 不是 200 时，看 `checks` 字段对症：
+## 6. 配置 nginx 与 HTTPS
 
-| checks 值 | 含义 | 处理 |
-| --- | --- | --- |
-| `signing_keys: "no_active_signing_key"` | 还没初始化数据 | 做第 5 步 |
-| `signing_keys: "signing_key_unreadable"` | 库里有密钥行、磁盘上没对应 `.pem` | 多半是灌错库或密钥目录配错；先查 `SIGNING_KEY_DIR`，别急着跑修复脚本 |
-| `database` 非 null | 连不上库 | 查容器 `docker ps`、连接串端口与口令 |
+让 nginx 将 HTTP 请求反代到仅绑定回环的应用。以下是基础配置，替换域名后放入 nginx 对应站点配置目录：
 
-启动被拦时看日志：`journalctl -u licensing-saas -n 50 --no-pager`。
-生产启动闸门会把不合规项逐条列出来（演示账号、默认密钥等），照单修即可——
-注意演示账号是按**邮箱域名 + 显示名**双路识别的，只改邮箱不够，显示名也要换。
-
----
-
-## 8. 对外发布
-
-### 8.1 先用 IP 预览（无域名时）
-
-```bash
-apt-get install -y nginx
-cat > /etc/nginx/sites-available/default <<'EOF'
+~~~nginx
 server {
-    listen 80 default_server;
-    server_name _;
+    listen 80;
+    server_name license.example.com;
 
     client_max_body_size 20m;
 
@@ -269,123 +113,113 @@ server {
         proxy_set_header Connection "upgrade";
     }
 }
-EOF
+~~~
+
+校验配置并申请证书：
+
+~~~bash
 nginx -t && systemctl enable --now nginx
-sed -i 's|^APP_BASE_URL=.*|APP_BASE_URL=http://<服务器IP>|' /etc/licensing-saas/production.env
-systemctl restart licensing-saas
-```
+apt-get install -y certbot python3-certbot-nginx
+certbot --nginx -d license.example.com
+~~~
 
-浏览器打开 `http://<服务器IP>/login` 能登录即通。注意这是 **http 明文**，只作预览，
-正式使用务必走 8.2。**不要在 nginx 里再加 `X-Frame-Options`**：应用层已经下发 `DENY`，
-两处都加会在响应里出现两个同名头，浏览器行为不可预期。
+然后从浏览器打开 https://license.example.com/login，使用部署时设置的邮箱和口令登录。部署启动使用的 APP_BASE_URL 已是该 HTTPS 根地址，因此无需改成 HTTP，也不要让代理覆盖应用下发的 X-Frame-Options 响应头。
 
-### 8.2 域名 + HTTPS（正式形态）
+## 7. 完成首次业务设置
 
-1. 在域名服务商处加 A 记录：`<子域名>`（如 `license.zming.de`）→ 服务器 IP，等解析生效
-   （`dig +short <子域名>` 能返回 IP）。
-2. 签证书：
+核心首启只有组织、产品和套餐骨架。登录后台后，先为将要接入的产品创建产品 API 凭证，配置公开 API 根地址并阅读开发者中心的接入说明。然后新建客户，签发一份测试授权，使用 SDK 示例或真实客户端完成挑战、激活和心跳，再到后台核对设备记录并执行解绑。产品 API 凭证与签名私钥必须按客户端的接入类型安全配置，不能把后台会话或管理口令放入客户端。
 
-   ```bash
-   apt-get install -y certbot python3-certbot-nginx
-   certbot --nginx -d <子域名>
-   ```
+先在“系统设置 → 备份与灾备”配置本地目标、至少一项独立异地备份目标和策略，再手动运行一次备份并检查作业结果。离机保存 PostgreSQL 快照、当前部署的签名密钥、备份加密密钥与环境配置，并演练向独立空库恢复。systemd 实例的密钥目录和配置文件分别在 /var/lib/licensing-saas/ 与 /etc/licensing-saas/production.env。恢复流程见[服务器恢复手册](SERVER-RESTORE.md)。生产环境下，非回环 HTTP 备份目标还需逐项审核明文传输设置，默认应使用 HTTPS、SFTP 或其他加密通道。
 
-3. 把 `APP_BASE_URL` 切到 https 并重启：
+生产邮件投递当前未配置。DEV_MAIL_SINK=false 时，忘记密码接口会返回统一结果，不会实际发送重置邮件。首次运营请保存好管理员口令并设置 MFA。需要正式邮箱找回时，另行接入并验证邮件服务。
 
-   ```bash
-   sed -i 's|^APP_BASE_URL=.*|APP_BASE_URL=https://<子域名>|' /etc/licensing-saas/production.env
-   systemctl restart licensing-saas
-   npm run check:prod-env -- --env-file /etc/licensing-saas/production.env   # 期望 9/9 PASS
-   ```
+## 8. 上线验收
 
+- [ ] systemctl is-active licensing-saas 返回 active，生产环境自检 9 项通过。
+- [ ] https://license.example.com/health/ready 返回 200，检查项中的 database 与 signing_keys 都为 null。
+- [ ] 管理员能通过 HTTPS 登录，组织、产品和套餐显示正确。
+- [ ] 客户和授权列表初始为空。后台创建一名测试客户并签发一份测试授权。
+- [ ] 客户端完成挑战激活、心跳与解绑，后台能看到激活设备和事件。
+- [ ] 本地备份和独立异地备份目标均成功运行，并按恢复手册完成隔离恢复验证。
+- [ ] /metrics 未对公网匿名开放，PostgreSQL 只绑定回环，数据库没有公网监听。
+- [ ] 生产环境不含演示用户或演示业务数据。
 
----
+## 9. 更新已有 systemd 实例
 
-## 9. 上线验收清单（逐项打勾，全绿才算上线）
+这条路径适用于该部署脚本管理的现有实例，并沿用原 PostgreSQL 数据、环境文件和签名私钥。升级前先用已配置的备份流程完成数据库与签名材料的离机备份，确认能从快照恢复。不要删除 /etc/licensing-saas/production.env、/var/lib/licensing-saas/ 或原数据库卷。
 
-- [ ] `systemctl is-active licensing-saas` = active，`health/ready` 200
-- [ ] `check:prod-env` 9/9 PASS（IP 预览阶段允许 `APP_BASE_URL` 一项 FAIL）
-- [ ] 用管理员账号从公网登录后台成功；组织名、产品、套餐显示正确
-- [ ] 客户 / 授权 / 激活设备列表为空（干净首启的标志；有演示数据说明灌错了种子）
-- [ ] 后台「开发者中心 → API 接入」点连通性自检，通过
-- [ ] **真跑一遍业务链**：新建一个测试客户 → 签发一份授权 → 用 SDK 示例或真实客户端
-      完成挑战激活 → 心跳成功（令牌轮换）→ 后台能看到设备 → 解绑。
-      `ready` 200 只证明私钥可读，**不证明签出来的授权能验过**，这一步不能省；
-      验收用的测试客户/授权留不留随意，留的话备注写明验收用途
-- [ ] 备份：后台「系统设置 → 备份与灾备」至少配一个本地目标并手动跑一次作业成功；
-      异地目标建议同期配上（见第 10 步的明文规则）
-- [ ] 把 `.keys-prod/` 目录（含 `credentials`）离线备份一份到安全介质——
-      签名私钥丢了，存量授权全部无法续验
-- [ ] 确认没有演示账号残留：库里 `users` 表只有真实账号（干净首启天然满足）
+进入原项目目录后取回代码，并运行原部署脚本。升级不要传 --init-core、--restore-dump 或额外 seed 命令：
 
----
-
-## 10. 日常运维速查
-
-```bash
-systemctl restart licensing-saas                 # 重启应用（改 env 后必须）
-journalctl -u licensing-saas -f                  # 跟日志
-journalctl -u licensing-saas --since today       # 看今天
-docker logs licensing-pg --tail 50               # 数据库日志
-```
-
-**更新到新版本**（先给库做快照，再动代码）：
-
-```bash
-docker exec licensing-pg pg_dump -U licensing -d licensing -Fc > /opt/licensing/pre-upgrade-$(date +%F).dump
+~~~bash
 cd /opt/licensing/app
-git pull
-npm ci && npx prisma generate
-set -a; . /etc/licensing-saas/production.env; set +a
-npx prisma migrate deploy
-npm run build
+docker exec licensing-pg pg_dump -U licensing -d licensing -Fc > /opt/licensing/pre-upgrade-$(date +%F).dump
+git pull --ff-only
+./scripts/deploy-bootstrap.sh
+~~~
+
+部署脚本沿用原环境文件，在原库上执行未应用的 Prisma 迁移、安装依赖、生成 Prisma Client、构建、检查数据库中的活动密钥与现有私钥匹配，再重启服务并检查就绪状态。运行用户须能访问原签名密钥目录。看到 ready 200 并复核后台后，再结束升级窗口。
+
+此版本要求客户端 API 凭证显式拥有对应的 scope。数据库迁移会为已经拥有 `activation:create` 的凭证补齐其原有生命周期需要的心跳、解绑和权限读取 scope，以保持既有设备流程。离线授权签发使用独立的 `offline:grant` 权限，不会由迁移自动开启。升级后请在“开发者中心 → API 凭证”核对仍需要签发离线文件的客户端，并由管理员显式授予该 scope。
+
+若 GitHub 仓库克隆使用了指定分支或固定提交，先按发布流程确认目标提交，再快进更新代码。部署脚本不会自动回滚已执行的数据库迁移。代码回退只有在迁移与旧应用兼容时才适用；不可逆迁移应按快照恢复流程还原到新的空库，再将应用切到恢复后的库并核验数据。详细步骤见[部署参考手册](DEPLOY-v15.md)与[服务器恢复手册](SERVER-RESTORE.md)。
+
+## 10. Docker Compose 独立部署
+
+Docker Compose 使用项目根目录的 .env 为 Compose 插值和容器提供配置。该文件不应提交到 Git。先生成一份含独立高熵数据库口令和应用密钥的环境文件，数据库口令采用十六进制字符以避免 URL 连接串转义错误。以下命令会为这次全新部署分别生成五个值。将实际 HTTPS 域名填入 APP_BASE_URL 与 PUBLIC_API_BASE_URL。部署后保留数据库卷、签名密钥卷与备份卷。
+
+~~~bash
+cd /opt/licensing/app
+umask 077
+{
+  printf '%s\n' \
+    'APP_BASE_URL=https://license.example.com' \
+    'PUBLIC_API_BASE_URL=https://license.example.com/api/v1' \
+    'POSTGRES_USER=licensing' \
+    'POSTGRES_DB=licensing'
+  printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)"
+  printf 'SESSION_SECRET=%s\n' "$(openssl rand -hex 32)"
+  printf 'LICENSE_HMAC_PEPPER=%s\n' "$(openssl rand -hex 32)"
+  printf 'SECRETBOX_KEY=%s\n' "$(openssl rand -hex 32)"
+  printf 'BACKUP_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)"
+} > .env
+chmod 600 .env
+docker compose build app
+
+read -r -p '管理员邮箱：' SEED_CORE_ADMIN_EMAIL
+IFS= read -r -s -p '管理员口令：' SEED_CORE_ADMIN_PASSWORD
+printf '\n'
+export SEED_CORE_ADMIN_EMAIL SEED_CORE_ADMIN_PASSWORD
+docker compose --profile bootstrap run --rm -e SEED_CORE_ADMIN_EMAIL -e SEED_CORE_ADMIN_PASSWORD seed
+unset SEED_CORE_ADMIN_EMAIL SEED_CORE_ADMIN_PASSWORD
+docker compose up -d app
+~~~
+
+Compose 的首启 seed 服务先等待 PostgreSQL 健康并完成迁移，再执行 core 初始化。只有全新空库运行这一遍。完成后按第 6 节配置 HTTPS 反向代理，将 upstream 端口从 systemd 示例中的 3100 改为 Compose 默认的 3200。健康探测可从主机运行 curl -i http://127.0.0.1:3200/health/ready。再验证登录、签发与备份。Compose 使用自身的服务名、端口与持久卷，不要和 systemd 安装共用数据库或密钥目录。
+
+## 11. 日常运维与排障
+
+~~~bash
 systemctl restart licensing-saas
-curl -s http://127.0.0.1:3100/health/ready       # 回到 ready 才算更新完成
-```
+journalctl -u licensing-saas -f
+journalctl -u licensing-saas --since today
+docker logs licensing-pg --tail 50
+~~~
 
-回滚：代码 `git checkout <上一个提交>` 后重复构建+重启；数据回滚用部署/更新前的
-`pg_dump` 快照恢复（恢复会先清 schema，完整步骤见 [`DEPLOY-v15.md`](DEPLOY-v15.md) §4.1）。
+上面的 systemd 命令只用于 systemd 安装。Compose 实例使用以下命令查看状态、日志和重启应用：
 
-**备份目标的明文规则**：生产环境下 `http://` 且非回环的备份目标，光在目标上勾
-`tls_verify=false` 还不够，必须同时在 env 里设 `ALLOW_INSECURE_BACKUP_HTTP=true`
-才会保存与执行；缺一项，保存直接 400，执行期跳过并把作业标 `degraded`——
-不会静默明文发送。能走 https 就走 https，明文只作过渡。
+~~~bash
+docker compose ps
+docker compose logs --tail 100 app postgres
+docker compose restart app
+~~~
 
-**可选：安全告警外发**。登录爆破与越权探测的告警默认只落审计与日志；在 env 里加
-`ALERT_WEBHOOK_URL=<https 地址>` 可外发到你的告警通道（未设时回退
-`BACKUP_ALERT_WEBHOOK_URL`）。
+| 现象 | 检查方向 |
+| --- | --- |
+| 脚本报告数据库无法连接 | 检查容器状态、生产环境文件中的数据库地址与凭据，并确认端口仍是回环映射。 |
+| /health/ready 为 503，database 检查失败 | 检查 PostgreSQL 日志、连接配置和数据库可用性。 |
+| /health/ready 为 503，signing_keys 检查失败 | 确认组织级签名私钥目录被恢复，且服务账号可读取数据库引用的当前私钥。 |
+| 升级后 systemd 重启失败 | 查看 journal 中的配置检查、数据库迁移与服务账号权限提示。保留原环境文件、私钥目录和快照。 |
+| 登录成功但 forgot password 无邮件 | 邮件投递未配置。生产 forgot password 不会把重置链接返回给浏览器。 |
+| 管理员密码遗失 | 先确认管理员身份并按受控的恢复流程修改凭据，不要通过公开演示种子重置生产库。 |
 
----
-
-## 11. 排障速查
-
-| 症状 | 多半是 | 处理 |
-| --- | --- | --- |
-| 部署脚本报「PG 30 秒内没就绪」退出 | 小机器首次初始化慢 | 容器就绪后重跑脚本（幂等），见第 4 步 |
-| `ready` 503 + `no_active_signing_key` | 没初始化数据 | 第 5 步干净首启 |
-| 服务反复重启，日志列「生产库里存在演示账号…」 | 全量种子的演示账号没改干净 | 邮箱与**显示名**一起换（§5 提示框里的 SQL），或改用干净首启重建 |
-| `npm run db:seed` 直接退出码 1 | 生产护栏拦下 | 显式加 `ALLOW_DEMO_SEED=true`（确认打的是目标库再加） |
-| seed 报 `SEED_MODE=core 配置不合规` | 口令弱 / 用了演示域名或演示显示名 | 按它列出的条目逐项改 |
-| 登录返回 429 | 触发登录限流（8 次/5 分钟/IP） | 等 5 分钟；别脚本连打，爆破告警也会记一笔 |
-| 构建被 Killed | 内存不足 | 确认 swap；或临时 `NODE_OPTIONS=--max-old-space-size=3072` 再构建 |
-| `check:prod-env` 只剩 `APP_BASE_URL` FAIL | 还没配 https | 预期内，域名到位后按 8.2 消除 |
-| 改了 env 不生效 | 没重启服务 | `systemctl restart licensing-saas`（env 由 systemd 启动时注入） |
-
-更深的排障（恢复演练、密钥轮换、沙箱双实例）见 [`DEPLOY-v15.md`](DEPLOY-v15.md) §13
-与 [`v15-runbook.md`](v15-runbook.md)。
-
----
-
-## 附：一页版命令清单
-
-```bash
-# 1 机器：Node 22 + Docker + 防火墙（§1）
-# 2 代码：git clone https://github.com/liang0222/Authorization-Management.git /opt/licensing/app
-# 3 env ：手写 /etc/licensing-saas/production.env（密钥现场生成，chmod 600）（§3）
-# 4 部署：./scripts/deploy-bootstrap.sh --with-docker-pg（§4）
-# 5 首启：ALLOW_DEMO_SEED=true SEED_MODE=core SEED_CORE_ADMIN_PASSWORD=<口令> npm run db:seed（§5）
-# 6 自检：npm run check:prod-env -- --env-file /etc/licensing-saas/production.env（§6）
-# 7 验证：curl 127.0.0.1:3100/health/ready → ready（§7）
-# 8 发布：nginx 反代 →（有域名）certbot + APP_BASE_URL 切 https → 自检 9/9（§8）
-# 9 验收：§9 清单全绿，含真签发→激活→心跳一遍
-```
+发布、保留策略和事件处理见[运行与维护手册](operations.md)。新服务器数据恢复见[服务器恢复手册](SERVER-RESTORE.md)。

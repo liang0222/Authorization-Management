@@ -13,7 +13,10 @@ import { CodeBlock } from "@/components/developers/code-block";
 export const instant = false;
 
 
-export const metadata: Metadata = { title: "认证" };
+export const metadata: Metadata = {
+  title: "软件授权 API 的客户端与服务端认证",
+  description: "按接入环境选择客户端身份和签名方式，核对请求头、断言字段及认证失败时的处理步骤。",
+};
 
 export default async function AuthenticationPage() {
   // 报文示例里的 Host 必须是真实主机名，否则照着抄的人会把它当模板发出去。

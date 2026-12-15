@@ -11,11 +11,7 @@ const schema = z.object({
   email: z.string().trim().email("邮箱格式不正确"),
 });
 
-/**
- * 申请重置密码。
- * 安全约定：无论邮箱是否存在都返回相同结果（防枚举）。
- * 本环境未配置 SMTP，开发模式把重置链接直接回传前端展示；生产必须 DEV_MAIL_SINK=false。
- */
+/** 仅本地开发模式支持在页面上直接打开重置链接。 */
 export async function POST(req: NextRequest) {
   const meta = requestMeta(req);
   try {
@@ -27,8 +23,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // 当前没有邮件投递服务。关闭开发回显后，所有邮箱都返回相同结果。
+    if (config.isProduction || config.deploymentEnv !== "development" || !config.devMailSink) {
+      return okResponse({ submitted: false, devResetUrl: null, mailDeliveryConfigured: false }, meta.requestId);
+    }
+
     const user = await prisma.users.findFirst({
       where: { email: { equals: body.email, mode: "insensitive" }, status: "active" },
+      select: { id: true },
     });
 
     let devResetUrl: string | null = null;
@@ -41,9 +43,7 @@ export async function POST(req: NextRequest) {
           expires_at: new Date(Date.now() + 30 * 60_000),
         },
       });
-      if (config.devMailSink) {
-        devResetUrl = `${config.appBaseUrl}/reset-password?token=${token}`;
-      }
+      devResetUrl = `${config.appBaseUrl}/reset-password?token=${token}`;
       const membership = await prisma.organization_memberships.findFirst({
         where: { user_id: user.id, status: "active" },
       });
@@ -62,15 +62,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return okResponse(
-      {
-        submitted: true,
-        // 仅开发模式返回；生产为 null，链接由邮件投递
-        devResetUrl,
-        mailDeliveryConfigured: !config.devMailSink,
-      },
-      meta.requestId,
-    );
+    return okResponse({ submitted: true, devResetUrl, mailDeliveryConfigured: false }, meta.requestId);
   } catch (error) {
     return toErrorResponse(error, meta.requestId);
   }

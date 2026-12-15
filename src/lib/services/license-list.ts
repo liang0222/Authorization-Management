@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/db";
 import { maskLicenseKey } from "@/lib/domain/license-key";
 import {
+  ADMIN_STATUS_LABEL,
+  EFFECTIVE_STATUS_LABEL,
   computeEffectiveState,
   type LicenseAdminStatus,
 } from "@/lib/domain/effective-status";
@@ -16,7 +18,7 @@ import type { PageResult } from "@/lib/http/api";
  * 展示文案仍由 TypeScript 的 computeEffectiveState 计算，两边条件必须同步修改。
  */
 
-const EFFECTIVE_STATUS_EXPR = `
+export const EFFECTIVE_STATUS_EXPR = `
   CASE
     WHEN p.status <> 'active' THEN 'product_disabled'
     WHEN l.admin_status = 'revoked' THEN 'revoked'
@@ -42,27 +44,6 @@ const SORT_COLUMNS: Record<string, string> = {
   product: "p.name",
 };
 
-const ADMIN_STATUSES: LicenseAdminStatus[] = [
-  "draft",
-  "pending",
-  "active",
-  "suspended",
-  "revoked",
-  "cancelled",
-];
-
-const EFFECTIVE_STATUSES = [
-  "active",
-  "expired",
-  "suspended",
-  "revoked",
-  "cancelled",
-  "draft",
-  "not_yet_valid",
-  "activation_window_expired",
-  "product_disabled",
-] as const;
-
 export interface LicenseQueryParams {
   page: number;
   pageSize: number;
@@ -80,6 +61,24 @@ export interface LicenseQueryParams {
   createdTo?: string;
 }
 
+type LicenseFilters = Omit<LicenseQueryParams, "page" | "pageSize" | "offset">;
+
+/** 列表与导出共享相同的筛选和排序，导出不使用页面偏移。 */
+export function readLicenseFilters(search: URLSearchParams): LicenseFilters {
+  return {
+    q: (search.get("q") ?? "").trim(),
+    sort: search.get("sort"),
+    order: search.get("order") === "asc" ? "asc" : "desc",
+    productId: search.get("productId") ?? undefined,
+    customerId: search.get("customerId") ?? undefined,
+    adminStatus: search.getAll("adminStatus"),
+    effectiveStatus: search.get("effectiveStatus") ?? undefined,
+    expiringInDays: Number(search.get("expiringInDays")) || undefined,
+    createdFrom: search.get("createdFrom") ?? undefined,
+    createdTo: search.get("createdTo") ?? undefined,
+  };
+}
+
 interface LicenseSqlRow {
   id: string;
   admin_status: LicenseAdminStatus;
@@ -93,7 +92,6 @@ interface LicenseSqlRow {
   activation_count: number;
   created_at: Date;
   timezone: string;
-  effective_status: string;
   active_devices: number;
   product_id: string;
   product_name: string;
@@ -119,7 +117,7 @@ function buildWhere(orgId: string, params: LicenseQueryParams): { clause: string
     conditions.push(`l.customer_id = $${args.length}::uuid`);
   }
   if (params.adminStatus && params.adminStatus.length > 0) {
-    const statuses = params.adminStatus.filter((s) => ADMIN_STATUSES.includes(s as LicenseAdminStatus));
+    const statuses = params.adminStatus.filter((s) => Object.hasOwn(ADMIN_STATUS_LABEL, s));
     if (statuses.length > 0) {
       args.push(statuses);
       conditions.push(`l.admin_status = ANY($${args.length}::license_admin_status[])`);
@@ -151,7 +149,7 @@ function buildWhere(orgId: string, params: LicenseQueryParams): { clause: string
                  AND (lk.key_last4 = right($${idx + 1}, 4) OR lk.key_prefix ILIKE $${idx}))
     )`);
   }
-  if (params.effectiveStatus && (EFFECTIVE_STATUSES as readonly string[]).includes(params.effectiveStatus)) {
+  if (params.effectiveStatus && Object.hasOwn(EFFECTIVE_STATUS_LABEL, params.effectiveStatus)) {
     args.push(params.effectiveStatus);
     conditions.push(`(${EFFECTIVE_STATUS_EXPR}) = $${args.length}`);
   }
@@ -159,12 +157,10 @@ function buildWhere(orgId: string, params: LicenseQueryParams): { clause: string
   return { clause: conditions.join(" AND "), args };
 }
 
-export async function queryLicenses(
-  organizationId: string,
-  params: LicenseQueryParams,
-): Promise<Omit<PageResult<LicenseListRow>, "next_cursor" | "has_more" | "pagination">> {
-  const { clause, args } = buildWhere(organizationId, params);
-  const sortColumn = SORT_COLUMNS[params.sort ?? "created_at"] ?? SORT_COLUMNS.created_at;
+async function readRows(params: LicenseQueryParams, { clause, args }: ReturnType<typeof buildWhere>) {
+  const sortColumn = params.sort && Object.hasOwn(SORT_COLUMNS, params.sort)
+    ? SORT_COLUMNS[params.sort]
+    : SORT_COLUMNS.created_at;
   const order = params.order === "asc" ? "ASC" : "DESC";
   const limitArg = args.length + 1;
   const offsetArg = args.length + 2;
@@ -174,7 +170,6 @@ export async function queryLicenses(
     SELECT l.id, l.admin_status, l.duration_unit, l.duration_value, l.starts_at, l.expires_at,
            l.activation_deadline_at, l.max_devices, l.max_activation_count, l.activation_count,
            l.created_at, l.timezone,
-           (${EFFECTIVE_STATUS_EXPR}) AS effective_status,
            p.id AS product_id, p.name AS product_name, p.code AS product_code,
            p.product_type::text AS product_type, p.status AS product_status,
            c.id AS customer_id, c.name AS customer_name, c.email AS customer_email,
@@ -192,20 +187,9 @@ export async function queryLicenses(
     params.offset ?? (params.page - 1) * params.pageSize,
   );
 
-  const countRows = await prisma.$queryRawUnsafe<Array<{ total: bigint }>>(
-    `
-    SELECT count(*)::bigint AS total
-    FROM licenses l
-    JOIN products p ON p.id = l.product_id
-    JOIN customers c ON c.id = l.customer_id
-    WHERE ${clause}
-    `,
-    ...args,
-  );
-  const total = Number(countRows[0]?.total ?? 0);
   const now = new Date();
 
-  const items = rows.map((row) =>
+  return rows.map((row) =>
     mapLicenseRow(
       {
         id: row.id,
@@ -235,7 +219,33 @@ export async function queryLicenses(
       now,
     ),
   );
+}
 
+/** 一次读取导出上限，避免分批查询重复排序、计数和并发写入造成的跨页重复。 */
+export function queryLicenseExport(organizationId: string, filters: LicenseFilters) {
+  const params = { ...filters, page: 1, pageSize: 5000 };
+  return readRows(params, buildWhere(organizationId, params));
+}
+
+export async function queryLicenses(
+  organizationId: string,
+  params: LicenseQueryParams,
+): Promise<Omit<PageResult<LicenseListRow>, "next_cursor" | "has_more" | "pagination">> {
+  const where = buildWhere(organizationId, params);
+  const items = await readRows(params, where);
+  const offset = params.offset ?? (params.page - 1) * params.pageSize;
+  let total = offset + items.length;
+  // 未填满的末页可以直接得出总数。越界空页仍需查询，不能把偏移量当成总数。
+  if (items.length === params.pageSize || (items.length === 0 && offset > 0)) {
+    const counts = await prisma.$queryRawUnsafe<Array<{ total: bigint }>>(
+      `SELECT count(*) AS total FROM licenses l
+       ${params.q || params.effectiveStatus ? "JOIN products p ON p.id = l.product_id" : ""}
+       ${params.q ? "JOIN customers c ON c.id = l.customer_id" : ""}
+       WHERE ${where.clause}`,
+      ...where.args,
+    );
+    total = Number(counts[0].total);
+  }
   return {
     items,
     page: params.page,

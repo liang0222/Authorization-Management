@@ -13,7 +13,10 @@ import { PUBLIC_API_ENV, originOf, readPublicBaseUrls } from "@/lib/developers/b
 export const instant = false;
 
 
-export const metadata: Metadata = { title: "浏览器扩展" };
+export const metadata: Metadata = {
+  title: "浏览器扩展授权校验与设备激活",
+  description: "配置扩展的 host_permissions，在后台服务中完成授权请求，了解浏览器扩展的设备标识和存储限制。",
+};
 
 export default async function BrowserExtensionPage() {
   // host_permissions 必须写真实 origin：占位符会让扩展装上后所有请求被浏览器拦掉，

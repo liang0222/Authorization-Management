@@ -22,7 +22,7 @@ RUN npm ci --no-audit --no-fund
 
 COPY prisma ./prisma
 COPY prisma7.config.ts ./
-RUN npx prisma generate
+RUN npx prisma generate --config prisma7.config.ts
 
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -33,38 +33,47 @@ FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 
+# Debian 12 默认客户端为 PG 15。安装 PGDG 发布的 16 版，匹配 Compose 的 PostgreSQL。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates curl \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/pgdg.asc \
+ && echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/keyrings/pgdg.asc' | sha256sum -c - \
+ && echo 'deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-16 \
+ && pg_dump --version && pg_restore --version \
  && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
+    SIGNING_KEY_DIR=/app/.keys-prod \
     BACKUP_LOCAL_DIR=/app/.backups
 
 # 运行期需要：构建产物、依赖、Prisma schema 与生成的 client、以及静态资源。
 COPY --from=builder /app/package.json /app/package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/.next ./.next
+COPY --from=builder --chown=1001:1001 /app/.next ./.next
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/docs/ai-integration-prompt.md ./docs/ai-integration-prompt.md
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/prisma7.config.ts ./
+COPY --from=builder /app/scripts/*.mts ./scripts/
 COPY --from=builder /app/next.config.ts ./
 COPY --from=builder /app/src ./src
 COPY --from=builder /app/tsconfig.json ./
 
-# 非 root 运行；签名私钥目录与备份目录通过卷挂载，属主需与 uid 1000 对齐。
+# 签名私钥与备份的持久卷沿用 uid/gid 1001。
 RUN groupadd --system --gid 1001 app \
- && useradd --system --uid 1001 --gid app app \
- && mkdir -p /app/.keys /app/.backups \
- && chown -R app:app /app/.keys /app/.backups
+ && useradd --system --create-home --uid 1001 --gid app app \
+ && install -d -o app -g app -m 0700 /app/.keys-prod /app/.backups
 USER app
 
 EXPOSE 3000
 
-# 容器内探活走公开状态端点（/api/health 在本项目里不存在）。
+# 数据库与活动签名私钥均可读后，容器才就绪。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${PORT}/api/v1/status" >/dev/null || exit 1
+  CMD curl -fsS "http://127.0.0.1:${PORT}/health/ready" >/dev/null || exit 1
 
 CMD ["npm", "run", "start", "--", "-p", "3000", "-H", "0.0.0.0"]

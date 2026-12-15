@@ -1,20 +1,24 @@
-/**
- * seed 生产护栏（阶段 2）。
- *
- * 背景：`prisma/seed.ts` 会先对 30 张表 `TRUNCATE ... RESTART IDENTITY CASCADE` 再灌演示数据，
- * 打的是 `LICENSE_DB_URL` 指向的库。阶段 0 就这么误伤过一次现网库（3100 变 503）。
- * 所以在**连库之前**就要拦住：生产身份默认拒绝，只有显式 `ALLOW_DEMO_SEED=true` 才放行。
- *
- * 判定放在纯函数里，是为了让单测能覆盖四种组合而不真的跑 seed。
- */
+import { resolve } from "node:path";
+import { z } from "zod";
+import { passwordPolicyIssues } from "./auth/password";
+import { DEMO_DISPLAY_NAMES, DEMO_EMAIL_DOMAIN } from "./demo-accounts";
 
 /** 显式豁免开关的变量名。 */
 export const ALLOW_DEMO_SEED = "ALLOW_DEMO_SEED";
+export const DEMO_PASSWORD = "DEMO_ONLY_NotForProd_2026";
 
 export type SeedGuardEnv = {
   NODE_ENV?: string | undefined;
   DEPLOYMENT_ENV?: string | undefined;
   ALLOW_DEMO_SEED?: string | undefined;
+  SEED_MODE?: string;
+  LICENSE_DB_URL?: string;
+  SIGNING_KEY_DIR?: string;
+  SEED_CORE_ADMIN_EMAIL?: string;
+  SEED_CORE_ADMIN_PASSWORD?: string;
+  SEED_CORE_ADMIN_NAME?: string;
+  SEED_CORE_ORG_NAME?: string;
+  SEED_CORE_ORG_SLUG?: string;
 };
 
 export type SeedGuardDecision = {
@@ -40,8 +44,59 @@ export function isProductionSeedContext(env: SeedGuardEnv): boolean {
   return env.NODE_ENV === "production" || env.DEPLOYMENT_ENV === "production";
 }
 
-export function seedGuardDecision(env: SeedGuardEnv): SeedGuardDecision {
+/** 只在首次初始化时读取管理员配置，校验失败时只记录字段和原因。 */
+export function coreSeedConfig(env: SeedGuardEnv) {
+  const email = (env.SEED_CORE_ADMIN_EMAIL?.trim() || "admin@zming.de").toLowerCase();
+  const password = env.SEED_CORE_ADMIN_PASSWORD ?? "";
+  const displayName = env.SEED_CORE_ADMIN_NAME?.trim() || "Admin";
+  const orgName = env.SEED_CORE_ORG_NAME?.trim() || "子铭科技有限公司";
+  const orgSlug = env.SEED_CORE_ORG_SLUG?.trim() || "ziming";
+  const issues: string[] = [];
+  if (!z.email().max(254).safeParse(email).success) {
+    issues.push("SEED_CORE_ADMIN_EMAIL 格式不合法");
+  } else if (email.endsWith("@" + DEMO_EMAIL_DOMAIN) || email === "owner@example.invalid") {
+    issues.push("SEED_CORE_ADMIN_EMAIL 不得使用演示邮箱");
+  }
+  if (!password || password === DEMO_PASSWORD) {
+    issues.push("SEED_CORE_ADMIN_PASSWORD 必须设置独立管理员口令");
+  } else {
+    for (const issue of passwordPolicyIssues(password)) issues.push("SEED_CORE_ADMIN_PASSWORD " + issue);
+  }
+  if (displayName.length > 120 || DEMO_DISPLAY_NAMES.some((name) => name === displayName)) {
+    issues.push("SEED_CORE_ADMIN_NAME 最多 120 字符且不得使用演示显示名");
+  }
+  if (orgName.length > 160) issues.push("SEED_CORE_ORG_NAME 最多 160 字符");
+  if (!/^[a-z0-9][a-z0-9-]{1,79}$/.test(orgSlug)) {
+    issues.push("SEED_CORE_ORG_SLUG 仅支持小写字母、数字及连字符，2–80 位");
+  }
+  if (!env.SIGNING_KEY_DIR?.trim() || (isProductionSeedContext(env) && resolve(env.SIGNING_KEY_DIR) === resolve(".keys"))) {
+    issues.push("SIGNING_KEY_DIR 必须显式指定，生产环境须使用独立目录");
+  }
+  if (issues.length) throw new Error(["SEED_MODE=core 配置错误", ...issues].join("\n"));
+  return { email, password, displayName, orgName, orgSlug };
+}
+
+export function seedGuardDecision(env: SeedGuardEnv, reset = false): SeedGuardDecision {
   const productionLike = isProductionSeedContext(env);
+  const refuse = (reason: string) => ({ allowed: false, productionLike, overridden: false, reason });
+  const mode = env.SEED_MODE ?? "full";
+  if (mode !== "core" && mode !== "full") {
+    return refuse("SEED_MODE 仅支持 core 或 full，已取消操作。");
+  }
+  if (reset && (productionLike || mode === "core")) {
+    return refuse("拒绝执行 db:reset：生产环境及 core 模式禁止重置数据库。");
+  }
+  if (mode === "core" || reset) {
+    const raw = env.LICENSE_DB_URL ?? "";
+    const url = URL.canParse(raw) ? new URL(raw) : null;
+    if (!url || !/^postgres(ql)?:$/.test(url.protocol) || !url.hostname || url.pathname.length <= 1) {
+      return refuse("请显式指定包含主机和数据库名的 PostgreSQL LICENSE_DB_URL。");
+    }
+  }
+  if (mode === "core") return { allowed: true, productionLike, overridden: false };
+  if (env.SEED_CORE_ADMIN_PASSWORD !== undefined) {
+    return refuse("检测到 SEED_CORE_ADMIN_PASSWORD，请指定 SEED_MODE=core 后再执行首启。");
+  }
   // 只认精确的 "true"：写成 1 / yes / TRUE 一律视为没有豁免，宁可让人重跑一次，
   // 也不要因为一个拼写松弛的开关把生产库清空。
   const overridden = env[ALLOW_DEMO_SEED] === "true";
@@ -58,7 +113,8 @@ export function seedGuardDecision(env: SeedGuardEnv): SeedGuardDecision {
       reason: [
         "拒绝执行 seed：当前是生产身份（NODE_ENV 或 DEPLOYMENT_ENV 为 production）。",
         "prisma/seed.ts 会先 TRUNCATE 30 张业务表再灌演示数据，这会把生产数据清空。",
-        `如果确实是要给一台**全新的**生产/演示实例灌种子，显式设置 ${ALLOW_DEMO_SEED}=true 再跑一次。`,
+        "生产空库首次初始化请指定 SEED_MODE=core 并设置管理员口令。",
+        `演示实例可显式设置 ${ALLOW_DEMO_SEED}=true。`,
         "开发与沙箱环境不受影响，无需设置该变量。",
       ].join("\n"),
     };

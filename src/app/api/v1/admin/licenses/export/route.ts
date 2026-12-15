@@ -1,12 +1,11 @@
 import type { NextRequest } from "next/server";
 import { withAdmin } from "@/lib/auth/guard";
-import { ApiError } from "@/lib/http/api";
-import { queryLicenses } from "@/lib/services/license-list";
+import { queryLicenseExport, readLicenseFilters } from "@/lib/services/license-list";
 import { writeAudit } from "@/lib/domain/audit";
 
 function csvCell(value: unknown): string {
   const text = value === null || value === undefined ? "" : String(value);
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
@@ -15,35 +14,8 @@ function csvCell(value: unknown): string {
  */
 export async function GET(req: NextRequest) {
   return withAdmin(req, "license:read", async ({ session, requestId, ip, userAgent }) => {
-    const url = new URL(req.url);
-    const exportable = session.permissions.has("license:read");
-    if (!exportable) throw new ApiError(403, "FORBIDDEN", "缺少导出权限");
-
-    const filters = {
-      q: url.searchParams.get("q") ?? "",
-      sort: url.searchParams.get("sort"),
-      order: (url.searchParams.get("order") === "asc" ? "asc" : "desc") as "asc" | "desc",
-      productId: url.searchParams.get("productId") ?? undefined,
-      customerId: url.searchParams.get("customerId") ?? undefined,
-      adminStatus: url.searchParams.getAll("adminStatus"),
-      effectiveStatus: url.searchParams.get("effectiveStatus") ?? undefined,
-      expiringInDays: Number(url.searchParams.get("expiringInDays") ?? 0) || undefined,
-    };
-
-    const collected: Awaited<ReturnType<typeof queryLicenses>>["items"] = [];
-    const pageSize = 200;
-    let page = 1;
-    let pageCount = 1;
-    do {
-      const result = await queryLicenses(session.organization.id, {
-        ...filters,
-        page,
-        pageSize,
-      });
-      collected.push(...result.items);
-      pageCount = result.pageCount;
-      page += 1;
-    } while (page <= pageCount && collected.length < 5000);
+    const filters = readLicenseFilters(new URL(req.url).searchParams);
+    const collected = await queryLicenseExport(session.organization.id, filters);
 
     const header = [
       "license_id",

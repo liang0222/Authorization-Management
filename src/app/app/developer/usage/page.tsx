@@ -1,7 +1,8 @@
 "use client";
 
 import { Suspense } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { replaceQuery } from "@/components/app/list-query";
 import {
   Activity,
   AlertTriangle,
@@ -175,8 +176,6 @@ function StatTile({
 }
 
 function UsageInner() {
-  const router = useRouter();
-  const pathname = usePathname();
   const params = useSearchParams();
   const { hasPermission, status: sessionStatus, session } = useSession();
 
@@ -193,27 +192,20 @@ function UsageInner() {
   );
   const lookups = useResource<Lookups>(canRead ? "/api/v1/admin/lookups" : null);
 
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    const next = new URLSearchParams(params.toString());
-    mutate(next);
-    const searchString = next.toString();
-    router.replace(searchString ? `${pathname}?${searchString}` : pathname, { scroll: false });
-  };
-
   const chips: Array<{ label: string; value: string; onRemove: () => void }> = [];
   if (productId) {
     const product = lookups.data?.products.find((item) => item.id === productId);
     chips.push({
       label: "产品",
       value: product?.name ?? productId,
-      onRemove: () => updateParams((next) => next.delete("productId")),
+      onRemove: () => replaceQuery({ productId: null }),
     });
   }
   if (days !== 14) {
     chips.push({
       label: "时间范围",
       value: `近 ${days} 天`,
-      onRemove: () => updateParams((next) => next.delete("days")),
+      onRemove: () => replaceQuery({ days: null }),
     });
   }
 
@@ -471,7 +463,7 @@ function UsageInner() {
               {chips.length ? (
                 <button
                   type="button"
-                  onClick={() => router.replace(pathname, { scroll: false })}
+                  onClick={() => replaceQuery(null)}
                   className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                 >
                   清空
@@ -479,7 +471,7 @@ function UsageInner() {
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={String(days)} onValueChange={(value) => updateParams((next) => next.set("days", value))}>
+              <Select value={String(days)} onValueChange={(value) => replaceQuery({ days: value })}>
                 <SelectTrigger size="sm" className="h-8 w-[124px] text-xs" aria-label="时间范围">
                   <SelectValue />
                 </SelectTrigger>
@@ -494,10 +486,7 @@ function UsageInner() {
               <Select
                 value={productId || "all"}
                 onValueChange={(value) =>
-                  updateParams((next) => {
-                    if (value === "all") next.delete("productId");
-                    else next.set("productId", value);
-                  })
+                  replaceQuery({ productId: value === "all" ? null : value })
                 }
               >
                 <SelectTrigger size="sm" className="h-8 w-[168px] text-xs" aria-label="产品">

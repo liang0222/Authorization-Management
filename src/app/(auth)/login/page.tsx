@@ -3,7 +3,6 @@
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useSession } from "@/lib/client/session-context";
 import { Loader2, LogIn } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -22,7 +21,6 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = searchParams.get("next") ?? "/app/dashboard";
-  const { refresh: refreshSession } = useSession();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
@@ -33,13 +31,14 @@ function LoginForm() {
 
   // 已登录则直接进入后台，避免重复登录
   useEffect(() => {
-    apiRequest("/api/v1/auth/session")
-      .then(async () => {
-        await refreshSession();
-        router.replace(next);
+    const controller = new AbortController();
+    apiRequest("/api/v1/auth/session", { signal: controller.signal })
+      .then(() => {
+        if (!controller.signal.aborted) router.replace(next);
       })
       .catch(() => undefined);
-  }, [router, next, refreshSession]);
+    return () => controller.abort();
+  }, [router, next]);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -52,9 +51,6 @@ function LoginForm() {
         body: { email, password, totp: totp || undefined },
       });
       toast.success(`欢迎回来，${result.user.displayName}`);
-      // SessionProvider 挂在根布局上，登录前拿到的是 401；这里必须主动刷新，
-      // 否则 AppShell 仍按「未登录」把用户弹回 /login，形成登录页 ↔ 后台的循环跳转。
-      await refreshSession();
       router.replace(next);
       router.refresh();
     } catch (cause) {
@@ -98,7 +94,7 @@ function LoginForm() {
             required
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            placeholder="owner@xinglan.dev"
+            placeholder="owner@example.invalid"
             aria-invalid={Boolean(fieldErrors.email)}
             disabled={loading}
           />
@@ -160,9 +156,9 @@ function LoginForm() {
         <div className="rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
           <p className="font-medium text-foreground">演示环境账号（种子数据）</p>
           <ul className="mt-1 space-y-0.5">
-            <li>所有者：owner@xinglan.dev / License#2026</li>
-            <li>运营：ops@xinglan.dev / License#2026</li>
-            <li>只读：audit@xinglan.dev / License#2026</li>
+            <li>所有者：owner@example.invalid / DEMO_ONLY_NotForProd_2026</li>
+            <li>运营：ops@xinglan.dev / DEMO_ONLY_NotForProd_2026</li>
+            <li>只读：audit@xinglan.dev / DEMO_ONLY_NotForProd_2026</li>
           </ul>
         </div>
       )}

@@ -22,7 +22,7 @@ import type {
 import { INSTALLER_VERSION } from "./contract";
 import { probeEnvironment } from "./env-probe";
 import { acquireInstallLock, InstallLockBusyError } from "./lock";
-import { buildDatabaseUrl, inspectDatabase, parseDatabaseUrl, describeTarget, withClient } from "./database";
+import { buildDatabaseUrl, readInstallEvidence, parseDatabaseUrl, describeTarget } from "./database";
 import { writeRuntimeConfig, generateSecret, readEnvFile } from "./config-writer";
 import { canRunInstall, describeState } from "./state";
 import {
@@ -95,71 +95,23 @@ export function resolveDatabaseUrl(input: InstallerConfigInput): string {
   return url;
 }
 
-/** 读取当前安装状态（不拿锁、不写任何东西，供页面与 API 用）。 */
+/** 安装锁优先，恢复期间的 adopted 锁仍需按数据库记录复核。 */
 export async function readSnapshot(options: {
-  adapter: InstallerAdapter;
+  adapter: Pick<InstallerAdapter, "getManifest">;
   projectDir: string;
-  /** 表单还没提交时，用进程环境里的连接串做探测。 */
+  dataDir?: string;
   databaseUrl?: string;
 }): Promise<InstallSnapshot> {
-  const manifest = await options.adapter.getManifest();
-  const dir = projectDataDir(manifest.project.id);
+  const { project } = await options.adapter.getManifest();
+  const dir = options.dataDir ?? projectDataDir(project.id);
+  const meta = { projectId: project.id, projectVersion: project.version };
+  const local = buildSnapshot(dir, meta);
+  const databaseUrl = options.databaseUrl ?? process.env.LICENSE_DB_URL;
+  if (local.source === "lock" || !databaseUrl) return local;
 
-  // 探测既有安装：只读，不建表。
-  let probe: { installed: boolean; evidence: string[] } | null = null;
-  const envUrl = options.databaseUrl ?? process.env.LICENSE_DB_URL;
-  if (envUrl) {
-    try {
-      const parsed = parseDatabaseUrl(envUrl);
-      const inspection = await inspectDatabase({ admin: {}, database: { databaseUrl: parsed.raw }, system: {} });
-      probe = {
-        installed: inspection.hasBusinessData,
-        evidence: [
-          `${inspection.tableCount} 张表`,
-          inspection.hasBusinessData ? "organizations 有数据" : "organizations 为空",
-        ],
-      };
-    } catch {
-      probe = null;
-    }
-  } else {
-    probe = null;
-  }
-
-  // 数据库里的安装记录：installer_records 是安装器自己的表，核心可以直接读。
-  let dbRecord: { installedAt: string; projectVersion: string } | null = null;
-  if (envUrl) {
-    try {
-      const rows = await withClient(envUrl, async (client) => {
-        const exists = await client.query<{ count: string }>(
-          "select count(*)::text as count from information_schema.tables where table_schema='public' and table_name='installer_records'",
-        );
-        if (Number(exists.rows[0]?.count ?? 0) === 0) return [];
-        const { rows: found } = await client.query<{ project_version: string; installed_at: Date }>(
-          "select project_version, installed_at from installer_records where project_id = $1 limit 1",
-          [manifest.project.id],
-        );
-        return found;
-      });
-      const row = rows[0];
-      if (row) {
-        dbRecord = {
-          installedAt: new Date(row.installed_at).toISOString(),
-          projectVersion: row.project_version,
-        };
-      }
-    } catch {
-      // 读不到不算错：锁文件与探测仍然能给出结论。
-      dbRecord = null;
-    }
-  }
-
-  return buildSnapshot(dir, {
-    projectId: manifest.project.id,
-    projectVersion: manifest.project.version,
-    probe,
-    dbRecord,
-  });
+  // 读失败时交由状态机判定 UNKNOWN 或恢复状态，不能把断连当作空库。
+  const evidence = await readInstallEvidence(databaseUrl, project.id).catch(() => null);
+  return buildSnapshot(dir, { ...meta, ...evidence });
 }
 
 /** 第 8 步：把表单按 Manifest 的字段描述校验一遍（不碰数据库）。 */
@@ -236,12 +188,13 @@ export async function runInstall(options: RunInstallOptions): Promise<RunInstall
   ensureDir(dir);
 
   /* ---------------- 第 3 步：状态闸门 ---------------- */
-  const current = await readSnapshot({
+  const snapshotFor = (databaseUrl?: string) => readSnapshot({
     adapter: options.adapter,
     projectDir: options.projectDir,
-    // 逐项填写时也要能探测到既有安装，所以统一走 buildDatabaseUrl。
-    databaseUrl: buildDatabaseUrl(options.input) || undefined,
+    dataDir: dir,
+    databaseUrl,
   });
+  const current = await snapshotFor(buildDatabaseUrl(options.input) || undefined);
 
   if (!canRunInstall(current.state)) {
     throw new InstallRefusedError(
@@ -643,11 +596,7 @@ export async function runInstall(options: RunInstallOptions): Promise<RunInstall
 
     /* 17. 锁定安装入口（幂等复核：确认状态与锁都在） */
     await step("lockdown", async () => {
-      const snap = await readSnapshot({
-        adapter: options.adapter,
-        projectDir: options.projectDir,
-        databaseUrl,
-      });
+      const snap = await snapshotFor(databaseUrl);
       const locked = snap.state === "INSTALLED";
       return {
         ok: locked,
@@ -663,11 +612,7 @@ export async function runInstall(options: RunInstallOptions): Promise<RunInstall
     /* 18. 跳转 */
     redirectTo = manifest.successRedirect ?? "/login";
 
-    const snapshot = await readSnapshot({
-      adapter: options.adapter,
-      projectDir: options.projectDir,
-      databaseUrl,
-    });
+    const snapshot = await snapshotFor(databaseUrl);
 
     return { ok: true, attempt, snapshot, config: configResult, redirectTo };
   } catch (error) {
@@ -700,11 +645,7 @@ export async function runInstall(options: RunInstallOptions): Promise<RunInstall
       });
     }
 
-    const snapshot = await readSnapshot({
-      adapter: options.adapter,
-      projectDir: options.projectDir,
-      databaseUrl: resolvedUrl || undefined,
-    });
+    const snapshot = await snapshotFor(resolvedUrl || undefined);
 
     return { ok: false, attempt, snapshot, redirectTo };
   } finally {

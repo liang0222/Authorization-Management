@@ -1,46 +1,35 @@
 /**
- * 本地开发种子数据。
- *
- * 目标：让管理后台每个页面都有真实、可解释的业务数据（不是随机噪声）：
- * 4 条产品线（桌面 EXE / 浏览器插件 / 小程序 / 服务端网关）、套餐、
- * 客户、各状态授权、设备激活、验证日志、审计日志、Webhook 投递。
- *
- * 运行：npm run db:seed
- *
- * 正式部署首选干净首启模式（不灌演示业务数据）：
- *   SEED_MODE=core SEED_CORE_ADMIN_PASSWORD=<强口令> npm run db:seed
- * 只建组织、一个真实管理员、签名密钥与产品/套餐骨架；演示账号、客户、授权、
- * 激活、Webhook 与日志一律不建。管理员邮箱默认 admin@zming.de、组织名默认
- * 子铭科技有限公司（均可经环境变量覆盖）；口令不设默认值——它是生产管理员
- * 口令，写进仓库等于公开，只能部署时经环境变量给出。
+ * 首次部署用 SEED_MODE=core 初始化空库。默认 full 模式清空业务数据后灌入演示数据。
+ * db:reset 还会在灌入演示数据前重建数据库结构。
  */
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../src/generated/prisma/client";
-import { hashPassword, passwordPolicyIssues } from "../src/lib/auth/password";
-import { DEMO_DISPLAY_NAMES, DEMO_EMAIL_DOMAIN } from "../src/lib/demo-accounts";
+import { type Prisma, PrismaClient } from "../src/generated/prisma/client";
+import { hashPassword } from "../src/lib/auth/password";
 import { addDuration } from "../src/lib/domain/period";
-import { ALL_PERMISSION_CODES, ROLE_PRESETS } from "../src/lib/domain/permissions";
-import { seedGuardDecision } from "../src/lib/seed-guard";
+import { PERMISSIONS, ROLE_PRESETS } from "../src/lib/domain/permissions";
+import { coreSeedConfig, DEMO_PASSWORD, seedGuardDecision } from "../src/lib/seed-guard";
 
-/**
- * 生产护栏：在**连库之前**判断。本文件会先 TRUNCATE 30 张业务表再灌演示数据，
- * 一旦在生产库上跑错，代价是全部业务数据。判定逻辑与文案在 src/lib/seed-guard.ts。
- */
-const seedGuard = seedGuardDecision(process.env);
+// 必须先判定，再调用 Prisma CLI 或连接数据库。拒绝拼错的参数，避免回落到清库模式。
+const args = process.argv.slice(2);
+const reset = args[0] === "--reset";
+if (args.length > 1 || (args.length === 1 && !reset)) {
+  console.error("仅支持 --reset 参数，首次初始化请使用环境变量 SEED_MODE=core。");
+  process.exit(1);
+}
+const seedGuard = seedGuardDecision(process.env, reset);
 if (!seedGuard.allowed) {
   console.error(seedGuard.reason);
   process.exit(1);
 }
-if (seedGuard.warning) {
-  console.warn(seedGuard.warning);
-}
+if (seedGuard.warning) console.warn(seedGuard.warning);
 
 const DATABASE_URL =
   process.env.LICENSE_DB_URL ??
-  "postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public";
+  "postgresql://licensing:local_dev_placeholder_only@127.0.0.1:55432/licensing?schema=public";
 const PEPPER = process.env.LICENSE_HMAC_PEPPER ?? "dev-only-license-hmac-pepper-please-change-in-production";
 const SIGNING_KEY_DIR = process.env.SIGNING_KEY_DIR ?? ".keys";
 /**
@@ -67,48 +56,7 @@ const CLIENT_IDS =
         gateway: "cs_gateway_9a1b3c7d2e",
       };
 
-/**
- * 种子模式：
- * - `full`（默认）：本地开发/演示用，灌全部演示数据（含演示账号与演示客户/授权）。
- * - `core`：正式部署的干净首启。只建组织、一个真实管理员、产品/套餐骨架与签名密钥，
- *   不建演示账号、演示客户、授权、激活、Webhook 与日志，生产启动闸门不会命中演示账号。
- * core 模式的管理员口令只能来自环境变量（不设默认值——写进仓库等于公开）；
- * 邮箱默认 `admin@zming.de`、组织名默认「子铭科技有限公司」，均可经环境变量覆盖。
- * 管理员身份不得命中演示账号标识（`@xinglan.dev` 域名或演示显示名，
- * 见 src/lib/demo-accounts.ts），命中直接拒绝执行。
- */
-const SEED_MODE = process.env.SEED_MODE === "core" ? "core" : "full";
-const CORE_ADMIN_EMAIL = (process.env.SEED_CORE_ADMIN_EMAIL?.trim() || "admin@zming.de").toLowerCase();
-const CORE_ADMIN_PASSWORD = process.env.SEED_CORE_ADMIN_PASSWORD ?? "";
-const CORE_ADMIN_NAME = (process.env.SEED_CORE_ADMIN_NAME ?? "").trim() || "Admin";
-const CORE_ORG_NAME = (process.env.SEED_CORE_ORG_NAME ?? "").trim() || "子铭科技有限公司";
-const CORE_ORG_SLUG = (process.env.SEED_CORE_ORG_SLUG ?? "").trim() || "ziming";
-
-if (SEED_MODE === "core") {
-  const problems: string[] = [];
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(CORE_ADMIN_EMAIL)) {
-    problems.push("SEED_CORE_ADMIN_EMAIL 不是合法邮箱");
-  } else if (CORE_ADMIN_EMAIL.endsWith(`@${DEMO_EMAIL_DOMAIN}`)) {
-    problems.push(`SEED_CORE_ADMIN_EMAIL 不得使用演示域名 @${DEMO_EMAIL_DOMAIN}`);
-  }
-  if (!CORE_ADMIN_PASSWORD) {
-    problems.push("SEED_CORE_ADMIN_PASSWORD 未设置");
-  } else {
-    problems.push(...passwordPolicyIssues(CORE_ADMIN_PASSWORD).map((issue) => `SEED_CORE_ADMIN_PASSWORD ${issue}`));
-  }
-  if ((DEMO_DISPLAY_NAMES as readonly string[]).includes(CORE_ADMIN_NAME)) {
-    problems.push("SEED_CORE_ADMIN_NAME 不得使用演示账号的显示名");
-  }
-  if (problems.length > 0) {
-    console.error(`SEED_MODE=core 配置不合规，已拒绝执行：\n${problems.map((p) => `  - ${p}`).join("\n")}`);
-    process.exit(1);
-  }
-  if (seedGuard.warning) {
-    console.log("注意：当前为 SEED_MODE=core 干净首启，管理员口令来自 SEED_CORE_ADMIN_PASSWORD（非演示口令），上面的演示口令警告不适用。");
-  }
-}
-
-const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: DATABASE_URL }) });
+const client = new PrismaClient({ adapter: new PrismaPg({ connectionString: DATABASE_URL }) });
 
 const TIMEZONE = "Asia/Shanghai";
 const DAY = 86_400_000;
@@ -138,7 +86,18 @@ function keyHash(key: string): Uint8Array<ArrayBuffer> {
   return copy;
 }
 
-async function main() {
+async function prepareDatabase(prisma: Prisma.TransactionClient, core: boolean) {
+  if (core) {
+    // 加锁后再查空库，两个部署进程即使使用不同组织名，也只有一个能通过。
+    await prisma.$executeRaw`LOCK TABLE organizations, users, signing_keys IN SHARE ROW EXCLUSIVE MODE`;
+    const [state] = await prisma.$queryRaw<Array<{ initialized: boolean }>>`
+      SELECT EXISTS (SELECT FROM organizations) OR EXISTS (SELECT FROM users)
+          OR EXISTS (SELECT FROM signing_keys) AS initialized
+    `;
+    if (state.initialized) throw new Error("拒绝重复首启，目标库已有组织、用户或签名密钥。");
+    return;
+  }
+
   console.log("清理既有数据…");
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
@@ -151,12 +110,20 @@ async function main() {
       permissions, organizations, users
     RESTART IDENTITY CASCADE
   `);
+}
+
+async function seed(
+  prisma: Prisma.TransactionClient,
+  core: ReturnType<typeof coreSeedConfig> | null,
+  createdKeys: string[],
+) {
+  await prepareDatabase(prisma, core !== null);
 
   // ---------------------------------------------------------------- 组织与权限
   const organization = await prisma.organizations.create({
     data: {
-      name: SEED_MODE === "core" ? CORE_ORG_NAME : "星岚软件",
-      slug: SEED_MODE === "core" ? CORE_ORG_SLUG : "xinglan-software",
+      name: core?.orgName ?? "星岚软件",
+      slug: core?.orgSlug ?? "xinglan-software",
       timezone: TIMEZONE,
       settings: {
         apiRequestLogRetentionDays: 30,
@@ -170,7 +137,9 @@ async function main() {
   const organizationId = organization.id;
 
   await prisma.permissions.createMany({
-    data: ALL_PERMISSION_CODES.map((code) => ({ code, description: code })),
+    data: PERMISSIONS.map(({ code, description }) => ({ code, description })),
+    // 数据迁移已写入备份权限，首次初始化必须保留它们。
+    skipDuplicates: true,
   });
 
   const roleIds = new Map<string, string>();
@@ -189,52 +158,17 @@ async function main() {
     });
   }
 
-  // core 模式只建一个真实管理员（身份来自环境变量）；ops/viewer 在 core 下不建账号，
-  // 仅借用 owner 这一行让下方演示段的引用在类型上成立——演示段在 core 模式整体跳过。
-  const password = await hashPassword(SEED_MODE === "core" ? CORE_ADMIN_PASSWORD : "License#2026");
+  const password = await hashPassword(core?.password ?? DEMO_PASSWORD);
   const owner = await prisma.users.create({
-    data:
-      SEED_MODE === "core"
-        ? { email: CORE_ADMIN_EMAIL, password_hash: password, display_name: CORE_ADMIN_NAME }
-        : {
-            email: "owner@xinglan.dev",
-            password_hash: password,
-            display_name: "陈星岚",
-            last_login_at: hoursAgo(2),
-          },
+    data: {
+      email: core?.email ?? "owner@example.invalid",
+      password_hash: password,
+      display_name: core?.displayName ?? "陈星岚",
+      last_login_at: core ? null : hoursAgo(2),
+    },
   });
-  const ops =
-    SEED_MODE === "core"
-      ? owner
-      : await prisma.users.create({
-          data: {
-            email: "ops@xinglan.dev",
-            password_hash: password,
-            display_name: "林可",
-            last_login_at: hoursAgo(20),
-          },
-        });
-  const viewer =
-    SEED_MODE === "core"
-      ? owner
-      : await prisma.users.create({
-          data: {
-            email: "audit@xinglan.dev",
-            password_hash: password,
-            display_name: "周睿（审计）",
-            last_login_at: daysAgo(3),
-          },
-        });
-
-  await prisma.organization_memberships.createMany({
-    data:
-      SEED_MODE === "core"
-        ? [{ organization_id: organizationId, user_id: owner.id, role_id: roleIds.get("owner")! }]
-        : [
-            { organization_id: organizationId, user_id: owner.id, role_id: roleIds.get("owner")! },
-            { organization_id: organizationId, user_id: ops.id, role_id: roleIds.get("operator")! },
-            { organization_id: organizationId, user_id: viewer.id, role_id: roleIds.get("viewer")! },
-          ],
+  await prisma.organization_memberships.create({
+    data: { organization_id: organizationId, user_id: owner.id, role_id: roleIds.get("owner")! },
   });
 
   // ---------------------------------------------------------------- 产品
@@ -340,98 +274,6 @@ async function main() {
       })),
     });
   }
-
-  // ---------------------------------------------------------------- 凭证与签名密钥
-  /**
-   * 服务端凭证的公钥：`confidential_server` 用 private_key_jwt 认证，
-   * 服务端只存公钥，私钥写到 `SIGNING_KEY_DIR/credentials/{client_id}.pem`（0600）。
-   * 开发环境靠这份私钥跑示例与测试；生产环境由调用方自己生成密钥并只上传公钥。
-   */
-  mkdirSync(join(SIGNING_KEY_DIR, "credentials"), { recursive: true });
-  const serverKeyPair = (clientId: string) => {
-    const pair = generateKeyPairSync("ed25519");
-    writeFileSync(
-      join(SIGNING_KEY_DIR, "credentials", `${clientId}.pem`),
-      pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-      { mode: 0o600 },
-    );
-    return Buffer.from(pair.publicKey.export({ type: "spki", format: "der" }));
-  };
-
-  const miniappPublicKey = serverKeyPair(CLIENT_IDS.miniapp);
-  const gatewayPublicKey = serverKeyPair(CLIENT_IDS.gateway);
-
-  await prisma.product_credentials.createMany({
-    data: [
-      {
-        organization_id: organizationId,
-        product_id: products[0].id,
-        name: "桌面客户端公开标识",
-        credential_type: "public_client",
-        environment: CREDENTIAL_ENV,
-        client_id: CLIENT_IDS.desktop,
-        secret_hash: null,
-        scopes: ["license:validate", "activation:create", "activation:heartbeat", "entitlements:read"],
-        last_used_at: daysAgo(1),
-      },
-      {
-        organization_id: organizationId,
-        product_id: products[2].id,
-        name: "小程序业务后端",
-        credential_type: "confidential_server",
-        environment: CREDENTIAL_ENV,
-        client_id: CLIENT_IDS.miniapp,
-        secret_hash: createHash("sha256").update("seed-secret-not-usable").digest(),
-        scopes: ["server:check", "server:assign", "entitlements:read"],
-        allowed_origins: ["https://api.demo.example"],
-        last_used_at: hoursAgo(5),
-        public_key: miniappPublicKey,
-      },
-      {
-        organization_id: organizationId,
-        product_id: products[3].id,
-        name: "OpenAPI 网关机对机凭证",
-        credential_type: "confidential_server",
-        environment: CREDENTIAL_ENV,
-        client_id: CLIENT_IDS.gateway,
-        secret_hash: createHash("sha256").update("seed-secret-not-usable-2").digest(),
-        scopes: ["server:check", "offline:grant", "entitlements:read"],
-        allowed_origins: ["https://gateway.demo.example"],
-        last_used_at: daysAgo(2),
-        public_key: gatewayPublicKey,
-      },
-    ],
-  });
-
-  mkdirSync(SIGNING_KEY_DIR, { recursive: true });
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const kid = `sk_20261102_${randomBytes(4).toString("hex")}`;
-  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  writeFileSync(join(SIGNING_KEY_DIR, `${kid}.pem`), pem, { mode: 0o600 });
-  const spki = publicKey.export({ type: "spki", format: "der" });
-  await prisma.signing_keys.create({
-    data: {
-      organization_id: organizationId,
-      product_id: products[3].id,
-      kid,
-      public_key: spki,
-      private_key_ref: `${kid}.pem`,
-      status: "active",
-      not_before: daysAgo(30),
-      not_after: daysLater(335),
-    },
-  });
-  await prisma.signing_keys.create({
-    data: {
-      organization_id: organizationId,
-      product_id: products[3].id,
-      kid: `sk_staged_${randomBytes(4).toString("hex")}`,
-      public_key: publicKey.export({ type: "spki", format: "der" }),
-      private_key_ref: `staged-${randomBytes(4).toString("hex")}.pem`,
-      status: "staged",
-      not_before: daysLater(7),
-    },
-  });
 
   // ---------------------------------------------------------------- 套餐
   // tier 决定「该档位解锁到第几个功能 / 数值功能乘以多少」，
@@ -561,12 +403,102 @@ async function main() {
     plansByProduct.set(product.id, list);
   }
 
-  if (SEED_MODE === "core") {
-    console.log(
-      `干净首启完成：1 个组织（${CORE_ORG_NAME}）、1 个管理员（${CORE_ADMIN_EMAIL}）、${products.length} 个产品与套餐骨架、签名密钥已生成；未灌演示客户/授权/激活/Webhook/日志。`,
-    );
-    return;
+  mkdirSync(SIGNING_KEY_DIR, { recursive: true, mode: 0o700 });
+  if (core) {
+    // 组织级密钥适用于当前和后续创建的产品。各产品的 API 凭证由管理员另行创建。
+    await createSigningKey(prisma, organizationId, null, "active", createdKeys);
+    return `首启完成，已创建 1 个组织、1 名管理员、${products.length} 个产品及套餐、1 把组织签名密钥。`;
   }
+
+  // 演示用户、凭证、业务数据仅在 full 模式创建。
+  const ops = await prisma.users.create({
+    data: {
+      email: "ops@xinglan.dev",
+      password_hash: password,
+      display_name: "林可",
+      last_login_at: hoursAgo(20),
+    },
+  });
+  const viewer = await prisma.users.create({
+    data: {
+      email: "audit@xinglan.dev",
+      password_hash: password,
+      display_name: "周睿（审计）",
+      last_login_at: daysAgo(3),
+    },
+  });
+
+  await prisma.organization_memberships.createMany({
+    data: [
+      { organization_id: organizationId, user_id: ops.id, role_id: roleIds.get("operator")! },
+      { organization_id: organizationId, user_id: viewer.id, role_id: roleIds.get("viewer")! },
+    ],
+  });
+
+  // ---------------------------------------------------------------- 凭证与签名密钥
+  /**
+   * 服务端凭证的公钥：`confidential_server` 用 private_key_jwt 认证，
+   * 服务端只存公钥，私钥写到 `SIGNING_KEY_DIR/credentials/{client_id}.pem`（0600）。
+   * 开发环境靠这份私钥跑示例与测试；生产环境由调用方自己生成密钥并只上传公钥。
+   */
+  mkdirSync(join(SIGNING_KEY_DIR, "credentials"), { recursive: true });
+  const serverKeyPair = (clientId: string) => {
+    const pair = generateKeyPairSync("ed25519");
+    writeFileSync(
+      join(SIGNING_KEY_DIR, "credentials", `${clientId}.pem`),
+      pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      { mode: 0o600 },
+    );
+    return Buffer.from(pair.publicKey.export({ type: "spki", format: "der" }));
+  };
+
+  const miniappPublicKey = serverKeyPair(CLIENT_IDS.miniapp);
+  const gatewayPublicKey = serverKeyPair(CLIENT_IDS.gateway);
+
+  await prisma.product_credentials.createMany({
+    data: [
+      {
+        organization_id: organizationId,
+        product_id: products[0].id,
+        name: "桌面客户端公开标识",
+        credential_type: "public_client",
+        environment: CREDENTIAL_ENV,
+        client_id: CLIENT_IDS.desktop,
+        secret_hash: null,
+        scopes: ["license:validate", "activation:create", "activation:heartbeat", "activation:deactivate", "entitlements:read"],
+        last_used_at: daysAgo(1),
+      },
+      {
+        organization_id: organizationId,
+        product_id: products[2].id,
+        name: "小程序业务后端",
+        credential_type: "confidential_server",
+        environment: CREDENTIAL_ENV,
+        client_id: CLIENT_IDS.miniapp,
+        secret_hash: createHash("sha256").update("seed-secret-not-usable").digest(),
+        scopes: ["server:check", "server:assign", "entitlements:read"],
+        allowed_origins: ["https://api.demo.example"],
+        last_used_at: hoursAgo(5),
+        public_key: miniappPublicKey,
+      },
+      {
+        organization_id: organizationId,
+        product_id: products[3].id,
+        name: "OpenAPI 网关机对机凭证",
+        credential_type: "confidential_server",
+        environment: CREDENTIAL_ENV,
+        client_id: CLIENT_IDS.gateway,
+        secret_hash: createHash("sha256").update("seed-secret-not-usable-2").digest(),
+        scopes: ["server:check", "offline:grant", "entitlements:read"],
+        allowed_origins: ["https://gateway.demo.example"],
+        last_used_at: daysAgo(2),
+        public_key: gatewayPublicKey,
+      },
+    ],
+  });
+
+  await createSigningKey(prisma, organizationId, products[3].id, "active", createdKeys);
+  await createSigningKey(prisma, organizationId, products[3].id, "staged", createdKeys);
 
   // ---------------------------------------------------------------- 客户
   // 演示客户：全部为虚构主体（规格要求 seed 不得包含真实客户信息，
@@ -670,8 +602,6 @@ async function main() {
               ? daysLater(state.startsInDays)
               : null;
         const expiresAt = startsAt ? addDuration(startsAt, plan.duration, TIMEZONE) : null;
-        const password = undefined;
-        void password;
         const license = await prisma.licenses.create({
           data: {
             organization_id: organizationId,
@@ -965,17 +895,71 @@ async function main() {
     });
   }
 
-  console.log(
-    `种子数据完成：1 个组织、${products.length} 个产品、${customers.length} 个客户、${createdLicenses.length} 份授权、3 个 Webhook 端点。`,
-  );
-  console.log("登录账号：owner@xinglan.dev / License#2026（所有者），ops@xinglan.dev（运营），audit@xinglan.dev（只读）；Webhook 回调地址用 hooks.demo.example（RFC 2606 保留域，不会真发出）");
+  return `演示数据完成，1 个组织、${products.length} 个产品、${customers.length} 个客户、${createdLicenses.length} 份授权、3 个 Webhook 端点。`;
+}
+
+async function createSigningKey(
+  prisma: Prisma.TransactionClient,
+  organizationId: string,
+  productId: string | null,
+  status: "active" | "staged",
+  createdKeys: string[],
+) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const date = now.toISOString().slice(0, 10).replaceAll("-", "");
+  const kid = `sk_${date}_${randomBytes(8).toString("hex")}`;
+  const fileName = `${kid}.pem`;
+  const file = openSync(join(SIGNING_KEY_DIR, fileName), "wx", 0o600);
+  createdKeys.push(fileName);
+  try {
+    writeFileSync(file, privateKey.export({ type: "pkcs8", format: "pem" }));
+  } finally {
+    closeSync(file);
+  }
+  await prisma.signing_keys.create({
+    data: {
+      organization_id: organizationId,
+      product_id: productId,
+      kid,
+      public_key: publicKey.export({ type: "spki", format: "der" }),
+      private_key_ref: fileName,
+      status,
+      not_before: status === "active" ? now : daysLater(7),
+      not_after: productId && status === "active" ? daysLater(335) : null,
+    },
+  });
+}
+
+async function main() {
+  const core = process.env.SEED_MODE === "core" ? coreSeedConfig(process.env) : null;
+  if (reset) {
+    execFileSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "reset", "--force"], {
+      stdio: "inherit",
+    });
+  }
+  const createdKeys: string[] = [];
+  try {
+    const result = await client.$transaction((tx) => seed(tx, core, createdKeys), { timeout: 120_000 });
+    console.log(result);
+  } catch (error) {
+    // 提交确认阶段若连接中断，先查记录再清理，避免删掉已提交的私钥。
+    for (const fileName of createdKeys) {
+      try {
+        const used = await client.signing_keys.findFirst({ where: { private_key_ref: fileName }, select: { id: true } });
+        if (!used) unlinkSync(join(SIGNING_KEY_DIR, fileName));
+      } catch {
+        console.warn("签名密钥清理未完成，请核对数据库与密钥目录中的文件", fileName);
+      }
+    }
+    throw error;
+  }
 }
 
 main()
   .catch((error) => {
-    console.error(error);
+    console.error(error instanceof Error ? error.message : "初始化失败");
     process.exitCode = 1;
   })
   .finally(async () => {
-    await prisma.$disconnect();
+    await client.$disconnect();
   });

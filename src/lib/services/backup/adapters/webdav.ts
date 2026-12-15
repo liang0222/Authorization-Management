@@ -1,11 +1,12 @@
 import { BackupAdapterError, type FetchResult, type PutResult, type StorageAdapter } from "../types";
 import { assertSafeBackupPath, normalizeRelativePrefix } from "../paths";
+import { backupHttpRequest } from "../http";
 
 /**
  * WebDAV 适配器（规格 16.11.4）。
  *
  * 强制约束都写在这里，因为这是最容易「为了跑通」而被放松的地方：
- * - 生产只允许 https（http 只对本机开发地址放行）；
+ * - 默认 https，明文 http 须由工厂完成环境与目标的双确认；
  * - 连接测试必须真的上传再下载比对，不能只看 PROPFIND 有没有 200；
  * - 不假设服务端支持原子 MOVE，也不把 ETag 当作 SHA-256。
  */
@@ -16,6 +17,7 @@ export interface WebDavOptions {
   /** 远端根前缀，已由调用方拼好。 */
   prefix: string;
   allowInsecureHttp?: boolean;
+  allowHttpLoopback?: boolean;
 }
 
 const PROBE_FILE = "ziming-connectivity-probe.txt";
@@ -79,14 +81,18 @@ export class WebDavAdapter implements StorageAdapter {
     extraHeaders: Record<string, string> = {},
     timeoutMs: number = CONTROL_TIMEOUT_MS,
   ): Promise<Response> {
-    const response = await fetch(this.urlFor(remotePath), {
+    const response = await backupHttpRequest(this.urlFor(remotePath), {
       method,
       headers: { authorization: this.authHeader(), ...extraHeaders },
-      body: body ? new Uint8Array(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-      // 不跟随重定向：跳到别的主机等于把备份送给了别人。
-      redirect: "manual",
+      body,
+      timeoutMs,
+      allowInsecureHttp: this.options.allowInsecureHttp,
+      allowHttpLoopback: this.options.allowHttpLoopback,
     });
+    // MKCOL 仅在 ensureDirectory 中认可精确尾斜杠响应，所有请求均不 follow。
+    if (response.status >= 300 && response.status < 400 && method !== "MKCOL") {
+      throw new BackupAdapterError(`WEBDAV_${method}_${response.status}`, `WebDAV ${method} 拒绝重定向：HTTP ${response.status}`);
+    }
     if (response.status >= 400 && response.status !== 404 && response.status !== 405) {
       throw new BackupAdapterError(
         `WEBDAV_${method}_${response.status}`,
@@ -137,7 +143,7 @@ export class WebDavAdapter implements StorageAdapter {
 
       const got = await this.request("GET", probePath);
       const body = Buffer.from(await got.arrayBuffer());
-      const matched = body.equals(payload);
+      const matched = got.ok && body.equals(payload);
       steps.push({
         step: "下载比对",
         ok: matched,
@@ -208,9 +214,10 @@ export function isSameOriginTrailingSlashRedirect(location: string | null, reque
   try {
     const target = new URL(location, requested);
     const origin = new URL(requested);
-    if (target.origin !== origin.origin) return false;
-    const normalize = (value: string): string => value.replace(/\/+$/, "");
-    return normalize(target.pathname) === normalize(origin.pathname);
+    return target.origin === origin.origin &&
+      !target.username && !target.password && !target.hash &&
+      target.search === origin.search &&
+      !origin.pathname.endsWith("/") && target.pathname === `${origin.pathname}/`;
   } catch {
     return false;
   }

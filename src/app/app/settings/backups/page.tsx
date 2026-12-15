@@ -329,13 +329,18 @@ export default function BackupsPage() {
   /** 待确认删除的目标。删除会连带清掉该目标的作业副本记录，必须二次确认。 */
   const [pendingDelete, setPendingDelete] = useState<Destination | null>(null);
 
+  const refreshOverview = overview.refresh;
+  const refreshDestinations = destinations.refresh;
+  const refreshPolicies = policies.refresh;
+  const refreshJobs = jobs.refresh;
+  const refreshRestoreTests = restoreTests.refresh;
   const refreshAll = useCallback(() => {
-    overview.refresh();
-    destinations.refresh();
-    policies.refresh();
-    jobs.refresh();
-    restoreTests.refresh();
-  }, [overview, destinations, policies, jobs, restoreTests]);
+    refreshOverview();
+    refreshDestinations();
+    refreshPolicies();
+    refreshJobs();
+    refreshRestoreTests();
+  }, [refreshOverview, refreshDestinations, refreshPolicies, refreshJobs, refreshRestoreTests]);
 
   const runAction = useCallback(
     async (key: string, action: () => Promise<void>, successMessage: string) => {
@@ -353,7 +358,7 @@ export default function BackupsPage() {
     [refreshAll],
   );
 
-  const testDestination = (row: Destination) =>
+  const testDestination = useCallback((row: Destination) =>
     runAction(
       `test-${row.id}`,
       async () => {
@@ -367,14 +372,14 @@ export default function BackupsPage() {
         }
       },
       "连接测试通过",
-    );
+    ), [runAction]);
 
-  const toggleDestination = (row: Destination, next: boolean) =>
+  const toggleDestination = useCallback((row: Destination, next: boolean) =>
     runAction(
       `toggle-${row.id}`,
       () => apiRequest(`/api/v1/admin/backups/destinations/${row.id}`, { method: "PATCH", body: { enabled: next } }).then(() => undefined),
       next ? "已启用该目标" : "已禁用该目标",
-    );
+    ), [runAction]);
 
   const confirmRemoveDestination = () => {
     if (!pendingDelete) return;
@@ -387,14 +392,14 @@ export default function BackupsPage() {
     );
   };
 
-  const togglePolicy = (row: Policy, next: boolean) =>
+  const togglePolicy = useCallback((row: Policy, next: boolean) =>
     runAction(
       `policy-toggle-${row.id}`,
       () => apiRequest(`/api/v1/admin/backups/policies/${row.id}`, { method: "PATCH", body: { enabled: next } }).then(() => undefined),
       next ? "已启用该策略" : "已暂停该策略",
-    );
+    ), [runAction]);
 
-  const verifyJob = (row: Job) =>
+  const verifyJob = useCallback((row: Job) =>
     runAction(
       `verify-${row.id}`,
       async () => {
@@ -405,9 +410,9 @@ export default function BackupsPage() {
         if (!result.ok) throw new ClientApiError(422, "VERIFY_MISMATCH", "完整性校验未通过：暂存文件 SHA-256 与记录不一致");
       },
       "完整性校验通过",
-    );
+    ), [runAction]);
 
-  const restoreTest = (row: Job) =>
+  const restoreTest = useCallback((row: Job) =>
     runAction(
       `restore-${row.id}`,
       async () => {
@@ -418,9 +423,9 @@ export default function BackupsPage() {
         if (!result.ok) throw new ClientApiError(422, "RESTORE_FAILED", "隔离恢复演练未通过，请查看演练记录里的对账明细");
       },
       "隔离恢复演练通过",
-    );
+    ), [runAction]);
 
-  const retryJob = (row: Job) =>
+  const retryJob = useCallback((row: Job) =>
     runAction(
       `retry-${row.id}`,
       async () => {
@@ -435,7 +440,7 @@ export default function BackupsPage() {
         }
       },
       "已重传并校验通过",
-    );
+    ), [runAction]);
 
   const destinationColumns: DataColumn<Destination>[] = useMemo(
     () => [
@@ -1113,7 +1118,7 @@ export default function BackupsPage() {
         description="每次备份的目标级状态、大小与耗时。校验与演练只对还有本地暂存的作业可用。"
         actions={
           <Link
-            href="/app/security/audit-logs?resource=backup_job"
+            href="/app/security/audit-logs?resourceType=backup_job"
             className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
             查看备份审计
@@ -1160,6 +1165,7 @@ export default function BackupsPage() {
       </AlertDialog>
 
       <DestinationDialog
+        key={destinationDialog.open ? destinationDialog.editing?.id ?? "new-destination" : "destination-closed"}
         open={destinationDialog.open}
         editing={destinationDialog.editing}
         onClose={() => setDestinationDialog({ open: false, editing: null })}
@@ -1170,6 +1176,7 @@ export default function BackupsPage() {
       />
 
       <PolicyDialog
+        key={policyDialog.open ? policyDialog.editing?.id ?? "new-policy" : "policy-closed"}
         open={policyDialog.open}
         editing={policyDialog.editing}
         destinations={destinations.data?.items ?? []}
@@ -1181,6 +1188,7 @@ export default function BackupsPage() {
       />
 
       <RunDialog
+        key={runDialog ? "run" : "run-closed"}
         open={runDialog}
         policies={policies.data?.items ?? []}
         onClose={() => setRunDialog(false)}
@@ -1261,49 +1269,26 @@ function DestinationDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [providerType, setProviderType] = useState<ProviderType>("local");
-  const [endpointUrl, setEndpointUrl] = useState("");
-  const [region, setRegion] = useState("");
-  const [bucket, setBucket] = useState("");
-  const [rootPath, setRootPath] = useState("");
-  const [remotePrefix, setRemotePrefix] = useState("");
-  const [isRequired, setIsRequired] = useState(true);
-  const [tlsVerify, setTlsVerify] = useState(true);
-  const [credentialKind, setCredentialKind] = useState<CredentialKind>("access_key");
+  const [name, setName] = useState(editing?.name ?? "");
+  const [providerType, setProviderType] = useState<ProviderType>(editing?.providerType ?? "local");
+  const [endpointUrl, setEndpointUrl] = useState(editing?.endpointUrl ?? "");
+  const [region, setRegion] = useState(editing?.region ?? "");
+  const [bucket, setBucket] = useState(editing?.bucket ?? "");
+  const [rootPath, setRootPath] = useState(editing?.rootPath ?? "");
+  const [remotePrefix, setRemotePrefix] = useState(editing?.remotePrefix ?? "");
+  const [isRequired, setIsRequired] = useState(editing?.isRequired ?? true);
+  const [tlsVerify, setTlsVerify] = useState(editing?.tlsVerify ?? true);
+  const credentialKind: CredentialKind = providerType === "webdav" ? "username_password" : providerType === "sftp" ? "ssh_key" : "access_key";
   const [identifier, setIdentifier] = useState("");
   const [secret, setSecret] = useState("");
   const [hostKey, setHostKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 打开时用当前行回填；新建时清空。用 key 控制挂载比在 effect 里同步更可靠。
-  const dialogKey = `${open}-${editing?.id ?? "new"}`;
-
   return (
-    <Dialog
-      key={dialogKey}
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose();
-        else {
-          setName(editing?.name ?? "");
-          setProviderType(editing?.providerType ?? "local");
-          setEndpointUrl(editing?.endpointUrl ?? "");
-          setRegion(editing?.region ?? "");
-          setBucket(editing?.bucket ?? "");
-          setRootPath(editing?.rootPath ?? "");
-          setRemotePrefix(editing?.remotePrefix ?? "");
-          setIsRequired(editing?.isRequired ?? true);
-          setTlsVerify(editing?.tlsVerify ?? true);
-          setCredentialKind(editing?.providerType === "webdav" ? "username_password" : editing?.providerType === "sftp" ? "ssh_key" : "access_key");
-          setIdentifier("");
-          setSecret("");
-          setHostKey("");
-          setError(null);
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={(next) => {
+      if (!next) onClose();
+    }}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle>{editing ? "编辑存储目标" : "新增存储目标"}</DialogTitle>
@@ -1325,9 +1310,10 @@ function DestinationDialog({
             <Select
               value={providerType}
               onValueChange={(value) => {
-                const next = value as ProviderType;
-                setProviderType(next);
-                setCredentialKind(next === "s3" ? "access_key" : next === "webdav" ? "username_password" : next === "sftp" ? "ssh_key" : "access_key");
+                setProviderType(value as ProviderType);
+                setIdentifier("");
+                setSecret("");
+                setHostKey("");
               }}
             >
               <SelectTrigger>
@@ -1509,9 +1495,11 @@ function PolicyDialog({
   const [daily, setDaily] = useState(String(editing?.retention?.daily ?? 7));
   const [weekly, setWeekly] = useState(String(editing?.retention?.weekly ?? 4));
   const [monthly, setMonthly] = useState(String(editing?.retention?.monthly ?? 6));
-  const [selected, setSelected] = useState<Set<string>>(
-    new Set(editing?.targets.map((target) => target.destinationId) ?? destinations.slice(0, 1).map((item) => item.id)),
-  );
+  const [selected, setSelected] = useState(() => {
+    if (editing) return new Set(editing.targets.map((target) => target.destinationId));
+    const first = destinations.find((item) => item.enabled);
+    return new Set(first ? [first.id] : []);
+  });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1632,7 +1620,14 @@ function PolicyDialog({
                   targetMode,
                   requiredSuccessCount: targetMode === "quorum" ? Number(requiredSuccessCount) : null,
                   retention: { daily: Number(daily), weekly: Number(weekly), monthly: Number(monthly) },
-                  targets: Array.from(selected).map((destinationId, index) => ({ destinationId, priority: (index + 1) * 10 })),
+                  targets: Array.from(selected).map((destinationId, index) => {
+                    const current = editing?.targets.find((target) => target.destinationId === destinationId);
+                    return {
+                      destinationId,
+                      priority: current?.priority ?? (index + 1) * 10,
+                      isRequired: current?.isRequired ?? destinations.find((item) => item.id === destinationId)?.isRequired,
+                    };
+                  }),
                 };
                 if (editing) {
                   await apiRequest(`/api/v1/admin/backups/policies/${editing.id}`, { method: "PATCH", body });

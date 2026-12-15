@@ -1,343 +1,322 @@
 #!/usr/bin/env bash
-# 一键部署：把「解压出来的代码目录」变成「systemd 管着、健康检查通过的实例」。
-#
-# 用法（在项目根目录执行，需要 root）：
-#   ./scripts/deploy-bootstrap.sh                     # 从头跑到尾
-#   ./scripts/deploy-bootstrap.sh --with-docker-pg    # 顺带起 PostgreSQL 容器
-#   ./scripts/deploy-bootstrap.sh --restore-dump=/tmp/x.dump
-#       # 恢复前会 DROP SCHEMA public CASCADE（让结果与全新库一致）；
-#       # 想保留库里现有对象加 --keep-schema
-#
-# 脚本全程不提问，所有选择都用参数给定。可以分段跑，段与段幂等：
-#   ./scripts/deploy-bootstrap.sh --skip-db        # 库和数据已就绪，只做装依赖/构建/服务
-#
-# 安全守卫：目标 systemd 单元已存在、且指向另一个目录时**拒绝覆盖**并退出非 0。
-# 要接管同名单元请显式 --force；部署第二实例请用 --service-name 换名。
-#   ./scripts/deploy-bootstrap.sh --only=build     # 只到构建为止，不碰 systemd
-#   ./scripts/deploy-bootstrap.sh --only=systemd   # 只装/更新 systemd 单元并验证
-#   ./scripts/deploy-bootstrap.sh --port=3101 --bind=127.0.0.1 \
-#       --service-name=licensing-saas-sandbox --env-file=/etc/licensing-saas/sandbox.env
-#
-# 它做的事，按顺序：
-#   1. 前置检查：node / npm 版本、目录、root 权限、端口占用
-#   2. 生成环境文件 /etc/licensing-saas/production.env（4 把密钥现场随机生成，
-#      已存在则保留不覆盖 —— 覆盖会让所有会话与密文失效）
-#   3. 可选：起 PostgreSQL 容器（--with-docker-pg）
-#   4. 可选：恢复 dump（--restore-dump=/path/to.dump）
-#   5. npm ci + prisma generate
-#   6. prisma migrate deploy  ← 漏了这步，恢复旧 dump 后会 500「列不存在」
-#   7. 体检并补齐签名私钥 ← 漏了这步，服务自称 ready 但签发全 503
-#   8. npm run build
-#   9. 写 systemd 单元并启用
-#  10. 真验证：/health/ready 200 + 登录接口 200 + 日志无 error
-#
-# 退出码：0 全部通过；非 0 表示某一步没通过，日志就在 stdout 里，不要跳步继续。
+# systemd 单机部署。在项目目录用 root 执行。
+#   APP_BASE_URL=https://app.example.com ./scripts/deploy-bootstrap.sh --with-docker-pg --init-core
+#   ./scripts/deploy-bootstrap.sh                       已有实例升级，使用原环境文件
+#   ./scripts/deploy-bootstrap.sh --restore-dump=/tmp/licensing.dump
+#   ./scripts/deploy-bootstrap.sh --only=build          只安装依赖并构建，可用普通用户
+#   ./scripts/deploy-bootstrap.sh --only=systemd        使用现有构建，安装单元并验证
+#   --skip-db            使用现有库，跳过迁移
+#   --init-core          迁移后初始化空库，交互输入管理员邮箱和口令
+#   --non-interactive    从临时环境 SEED_CORE_ADMIN_EMAIL 和 SEED_CORE_ADMIN_PASSWORD 取值
+#   --with-docker-pg     管理回环地址上的 PostgreSQL 16 容器
+#   --pg-container=名称  默认 licensing-pg。恢复只接受该容器中的空库和 custom 格式文件
+#   --env-file=路径      默认 /etc/licensing-saas/production.env
+#   --service-name=名称  默认 licensing-saas。--force 可接管其他目录的同名单元
+#   --bind=地址 --port=端口    默认 127.0.0.1 和 3100
 set -euo pipefail
+set +x
 
-RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; BLUE=$'\033[34m'; NC=$'\033[0m'
-say()  { echo "${BLUE}==>${NC} $*"; }
-ok()   { echo "${GREEN}  ✓${NC} $*"; }
-warn() { echo "${YELLOW}  !${NC} $*"; }
-die()  { echo "${RED}  ✗${NC} $*" >&2; exit 1; }
+die() { printf '部署中止，%s\n' "$*" >&2; exit 1; }
+say() { printf '==> %s\n' "$*"; }
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_DIR=/etc/licensing-saas
-ENV_FILE="$ENV_DIR/production.env"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ENV_FILE=/etc/licensing-saas/production.env
 SERVICE_NAME=licensing-saas
 PORT="${APP_PORT:-3100}"
 BIND="${APP_BIND:-127.0.0.1}"
-
+PG_CONTAINER="${PG_CONTAINER:-licensing-pg}"
 ONLY=all
 FORCE=0
 SKIP_DB=0
 WITH_DOCKER_PG=0
-RESTORE_DUMP=""
-KEEP_SCHEMA=0
-NODE_MAJOR_MIN=22
+INIT_CORE=0
+NON_INTERACTIVE=0
+RESTORE_DUMP=''
+
+# 只把口令传给一次性 seed，依赖安装、构建和常驻服务均无需此变量。
+admin_email="${SEED_CORE_ADMIN_EMAIL:-}"
+admin_password="${SEED_CORE_ADMIN_PASSWORD:-}"
+unset SEED_CORE_ADMIN_EMAIL SEED_CORE_ADMIN_PASSWORD SEED_MODE ALLOW_DEMO_SEED LICENSE_DB_URL
 
 for arg in "$@"; do
   case "$arg" in
-    --only=*)            ONLY="${arg#*=}" ;;
-    --skip-db)           SKIP_DB=1 ;;
-    --with-docker-pg)    WITH_DOCKER_PG=1 ;;
-    --restore-dump=*)    RESTORE_DUMP="${arg#*=}" ;;
-    --keep-schema)       KEEP_SCHEMA=1 ;;
-    --port=*)            PORT="${arg#*=}" ;;
-    --bind=*)            BIND="${arg#*=}" ;;
-    --env-file=*)        ENV_FILE="${arg#*=}"; ENV_DIR="$(dirname "$ENV_FILE")" ;;
-    --service-name=*)    SERVICE_NAME="${arg#*=}" ;;
-    --pg-container=*)    PG_CONTAINER_OVERRIDE="${arg#*=}" ;;
-    --force)             FORCE=1 ;;
-    --non-interactive)   : ;;   # 脚本本来就不提问，保留这个参数只为兼容习惯
-    -h|--help)           sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "未知参数：$arg（--help 看用法）" ;;
+    --only=*)          ONLY="${arg#*=}" ;;
+    --skip-db)         SKIP_DB=1 ;;
+    --init-core)       INIT_CORE=1 ;;
+    --non-interactive) NON_INTERACTIVE=1 ;;
+    --with-docker-pg)  WITH_DOCKER_PG=1 ;;
+    --restore-dump=)   die "--restore-dump 需要备份文件路径" ;;
+    --restore-dump=*)  RESTORE_DUMP="$(realpath -- "${arg#*=}")" ;;
+    --keep-schema)     : ;;  # 兼容旧参数，恢复始终要求空库
+    --port=*)          PORT="${arg#*=}" ;;
+    --bind=*)          BIND="${arg#*=}" ;;
+    --env-file=*)      ENV_FILE="${arg#*=}" ;;
+    --service-name=*)  SERVICE_NAME="${arg#*=}" ;;
+    --pg-container=*)  PG_CONTAINER="${arg#*=}" ;;
+    --force)           FORCE=1 ;;
+    -h|--help)         sed -n '2,/^set -e/{ /^#/s/^# *//p; }' "$0"; exit 0 ;;
+    *)                 die "未知参数，请使用 --help 查看用法" ;;
   esac
 done
 
 case "$ONLY" in
   all|build|systemd) ;;
-  *) die "--only 只接受 all / build / systemd，收到 $ONLY" ;;
+  *) die "--only 仅支持 all、build、systemd" ;;
 esac
-
-say "项目目录：$PROJECT_DIR"
-say "执行范围：$ONLY   端口：$BIND:$PORT"
-
-# ───────────────────────────────────────────────────── 1. 前置检查
-say "1/10 前置检查"
-[ "$(id -u)" = "0" ] || die "需要 root（要写 /etc/systemd 与 $ENV_DIR）"
-[ -f "$PROJECT_DIR/package.json" ] || die "$PROJECT_DIR 下没有 package.json，脚本要放在项目的 scripts/ 里"
-command -v node >/dev/null || die "没装 node"
-
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge "$NODE_MAJOR_MIN" ] || die "Node $NODE_MAJOR 太旧，至少要 $NODE_MAJOR_MIN（Next 16 要求）"
-ok "node $(node -v) / npm $(npm -v)"
-
-if command -v ss >/dev/null && ss -ltn "sport = :$PORT" 2>/dev/null | grep -q ":$PORT"; then
-  warn "端口 $PORT 已被占用 —— 如果就是本服务在跑，先 systemctl stop $SERVICE_NAME"
+if [[ "$ONLY" != all || "$SKIP_DB" == 1 ]]; then
+  [[ "$INIT_CORE" == 0 && -z "$RESTORE_DUMP" && "$WITH_DOCKER_PG" == 0 ]] ||
+    die "分段执行和 --skip-db 不能同时请求数据库操作"
+fi
+if [[ -n "$RESTORE_DUMP" ]]; then
+  [[ "$INIT_CORE" == 0 ]] || die "恢复旧库和 --init-core 不能一起执行"
+  [[ -f "$RESTORE_DUMP" && "$(head -c 5 "$RESTORE_DUMP")" == PGDMP ]] || die "需要 PostgreSQL custom 格式备份"
+fi
+if [[ "$INIT_CORE" == 1 && ( -z "$admin_email" || -z "$admin_password" ) ]]; then
+  [[ "$NON_INTERACTIVE" == 0 && -t 0 ]] || die "请临时设置 SEED_CORE_ADMIN_EMAIL 和 SEED_CORE_ADMIN_PASSWORD"
 fi
 
-# ───────────────────────────────────────────────────── 2. 环境文件
-say "2/10 环境文件 $ENV_FILE"
-gen() { node -e "console.log(require('node:crypto').randomBytes(${1:-32}).toString('base64url'))"; }
-mkdir -p "$ENV_DIR"; chmod 750 "$ENV_DIR"
-
-if [ -f "$ENV_FILE" ]; then
-  warn "已存在，保留不覆盖（覆盖会让所有会话与密文失效）"
-  ok "复用现有 $ENV_FILE"
-else
-  DB_URL_DEFAULT="postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public"
-  cat > "$ENV_FILE" <<ENVEOF
-DEPLOYMENT_ENV=production
-LICENSE_DB_URL=${DB_URL_DEFAULT}
-SIGNING_KEY_DIR=.keys-prod
-BACKUP_LOCAL_DIR=.backups-prod
-APP_BASE_URL=http://${BIND}:${PORT}
-ASSERTION_AUDIENCE=license-api
-DEV_MAIL_SINK=false
-
-SESSION_SECRET=$(gen 32)
-SECRETBOX_KEY=$(gen 32)
-BACKUP_ENCRYPTION_KEY=$(gen 32)
-LICENSE_HMAC_PEPPER=$(gen 32)
-LICENSE_HMAC_PEPPER_VERSION=v2
-LICENSE_HMAC_PEPPER_LEGACY=dev-only-license-hmac-pepper-please-change-in-production
-LICENSE_HMAC_PEPPER_LEGACY_VERSION=v1
-METRICS_TOKEN=$(node -e "console.log(require('node:crypto').randomBytes(16).toString('hex'))")
-
-# 对外展示的 API 基址。不配就显示「未配置」，不会编假域名。
-PUBLIC_API_BASE_URL=
-PUBLIC_SANDBOX_API_BASE_URL=
-ENVEOF
-  chmod 600 "$ENV_FILE"
-  ok "已生成（4 把密钥现场随机；LICENSE_DB_URL 默认指向本机 55432 容器）"
-  warn "上线前务必改 LICENSE_DB_URL 的密码，并填 PUBLIC_API_BASE_URL"
-fi
-
-# 从环境文件里取 DB URL 与密钥目录，后续步骤都靠它
-set -a; . "$ENV_FILE"; set +a
-
-# 环境文件已存在但没有 LICENSE_DB_URL —— 这是最容易静默出错的状态：
-# config.ts 会回退到写死的开发默认地址，连不上才报 P1001，连上了就是「连错库」。
-# 这里不猜、不默默继续，直接补一行并明确告知。
-if [ -z "${LICENSE_DB_URL:-}" ]; then
-  DB_URL_FALLBACK="postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public"
-  warn "环境文件里没有 LICENSE_DB_URL（config.ts 会回退到开发默认地址，换机器就会连错库）"
-  printf '\n# 由 deploy-bootstrap.sh 补充：缺这一行会静默回退到开发默认地址\nLICENSE_DB_URL=%s\n' \
-    "$DB_URL_FALLBACK" >> "$ENV_FILE"
-  LICENSE_DB_URL="$DB_URL_FALLBACK"
-  ok "已补上 LICENSE_DB_URL=$DB_URL_FALLBACK（换成你自己的密码后再重启）"
-fi
-SIGNING_KEY_DIR="${SIGNING_KEY_DIR:-.keys-prod}"
-[ -n "$SIGNING_KEY_DIR" ] || die "SIGNING_KEY_DIR 为空"
-mkdir -p "$PROJECT_DIR/$SIGNING_KEY_DIR"
-chmod 700 "$PROJECT_DIR/$SIGNING_KEY_DIR"
-ok "密钥目录 $SIGNING_KEY_DIR 已就绪（0700）"
-
-# ───────────────────────────────────────────────────── 3. 数据库容器（可选）
-# 从 LICENSE_DB_URL 拆出 PG 连接信息，供容器与 psql/pg_restore 使用。
-# 不能硬编码：部署第二实例（沙箱）时硬编码会把数据灌进生产库。
-PG_USER="$(node -e "console.log(decodeURIComponent(new URL(process.env.LICENSE_DB_URL).username))" 2>/dev/null || true)"
-PG_PASS="$(node -e "console.log(decodeURIComponent(new URL(process.env.LICENSE_DB_URL).password))" 2>/dev/null || true)"
-PG_DB="$(node -e "const u=new URL(process.env.LICENSE_DB_URL);console.log(u.pathname.replace(/^\\//,''))" 2>/dev/null || true)"
-PG_HOST="$(node -e "console.log(new URL(process.env.LICENSE_DB_URL).hostname)" 2>/dev/null || true)"
-PG_PORT="$(node -e "const u=new URL(process.env.LICENSE_DB_URL);console.log(u.port||'5432')" 2>/dev/null || true)"
-[ -n "$PG_USER" ] && [ -n "$PG_DB" ] || die "无法从 LICENSE_DB_URL 解析出用户名/库名：$LICENSE_DB_URL"
-PG_CONTAINER="${PG_CONTAINER_OVERRIDE:-${PG_CONTAINER:-licensing-pg}}"
-say "目标库：${PG_USER}@${PG_HOST}:${PG_PORT}/${PG_DB}（容器 ${PG_CONTAINER}）"
-
-# 容器操作（起容器 / pg_restore）之前先确认「这个容器确实是 LICENSE_DB_URL 指的那台」。
-# 端口对不上就停下来说清楚 —— 否则最坏的可能是把 dump 灌进生产库。
-ensure_container_matches_url() {
-  docker inspect "$PG_CONTAINER" >/dev/null 2>&1 || \
-    die "容器 $PG_CONTAINER 不存在。要新建请加 --with-docker-pg；用别的容器请加 --pg-container=名字"
-  local mapped
-  mapped="$(docker inspect "$PG_CONTAINER" \
-    --format '{{range $p, $c := .NetworkSettings.Ports}}{{range $c}}{{.HostPort}} {{end}}{{end}}' 2>/dev/null | tr -s ' ')"
-  if [ -n "$mapped" ] && ! echo "$mapped" | grep -qw "$PG_PORT"; then
-    die "容器 $PG_CONTAINER 映射的宿主端口是 [$mapped]，但 LICENSE_DB_URL 指向 127.0.0.1:${PG_PORT}。
-      这两者不是同一个库。确认清楚再继续，别把数据灌进错的库。"
-  fi
-  ok "容器 $PG_CONTAINER 与 LICENSE_DB_URL 匹配（宿主端口 $PG_PORT）"
-}
-
-if [ "$WITH_DOCKER_PG" = "1" ]; then
-  say "3/10 起 PostgreSQL 容器"
-  if docker ps -a --format '{{.Names}}' | grep -qx "$PG_CONTAINER"; then
-    docker start "$PG_CONTAINER" >/dev/null
-    ok "$PG_CONTAINER 已存在，已启动（用的是库里已有的数据卷，不会清空）"
-  else
-    docker run -d --name "$PG_CONTAINER" --restart unless-stopped \
-      -p "127.0.0.1:${PG_PORT}:5432" \
-      -e POSTGRES_USER="$PG_USER" -e "POSTGRES_PASSWORD=$PG_PASS" -e "POSTGRES_DB=$PG_DB" \
-      -v "${PG_CONTAINER}-data:/var/lib/postgresql/data" postgres:16-alpine >/dev/null
-    ok "已创建 $PG_CONTAINER（只绑 127.0.0.1:${PG_PORT}）"
-  fi
-  for _ in $(seq 1 30); do
-    docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 && break
-    sleep 1
-  done
-  docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null || die "PG 30 秒内没就绪"
-else
-  say "3/10 跳过数据库容器（要起请加 --with-docker-pg）"
-fi
-
-# ───────────────────────────────────────────────────── 4. 恢复 dump（可选）
-if [ -n "$RESTORE_DUMP" ]; then
-  say "4/10 恢复 dump：$RESTORE_DUMP"
-  [ -f "$RESTORE_DUMP" ] || die "找不到 $RESTORE_DUMP"
-  head -c 5 "$RESTORE_DUMP" | grep -q PGDMP || die "不是 custom format dump（前 5 字节应为 PGDMP）"
-  ensure_container_matches_url
-
-  # 恢复之前先把 public schema 清干净。
-  #
-  # 为什么光靠 pg_restore --clean 不够：--clean 只 DROP **dump 里出现过的**对象。
-  # 如果这个库以前迁移过，会留下 dump 里没有的类型（典型是 enum）。
-  # 实测过的具体故障：库里已有 enum credential_environment、但
-  # product_credentials 表被 --clean 重建后没了 environment 列；
-  # 接着跑 prisma migrate deploy 重建该类型时炸
-  #   ERROR: type "credential_environment" already exists (SqlState E42710)
-  # 迁移被记成失败，之后怎么重跑都过不去。
-  #
-  # DROP SCHEMA public CASCADE 顺手把这类残留一起清掉，让恢复结果与
-  # 「全新库灌 dump」完全一致 —— 这正是恢复备份应有的语义。
-  # 已经有数据会被销毁，所以只在指定 --restore-dump 时才做，且日志明说。
-  if [ "$KEEP_SCHEMA" = "1" ]; then
-    warn "--keep-schema：跳过 schema 重置（库里可能有与 dump 冲突的残留类型）"
-  else
-    say "重置 public schema（恢复的语义就是「让库变成 dump 那一刻的样子」）"
-    docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -q \
-      -c 'DROP SCHEMA IF EXISTS public CASCADE' \
-      -c 'CREATE SCHEMA public' \
-      -c "GRANT ALL ON SCHEMA public TO \"$PG_USER\"" \
-      -c 'GRANT ALL ON SCHEMA public TO public' || die "重置 public schema 失败"
-    ok "schema 已重置"
-  fi
-
-  # 必须 docker cp：docker exec -i ... pg_restore < 宿主文件 会让容器读到 0 字节
-  docker cp "$RESTORE_DUMP" "$PG_CONTAINER:/tmp/restore.dump"
-  docker exec "$PG_CONTAINER" pg_restore -U "$PG_USER" -d "$PG_DB" \
-    --no-owner /tmp/restore.dump || warn "pg_restore 有告警（对象已存在/权限类告警通常可忽略）"
-  docker exec "$PG_CONTAINER" rm -f /tmp/restore.dump
-  ok "dump 已恢复"
-else
-  say "4/10 跳过 dump 恢复（要恢复请加 --restore-dump=/path/to.dump）"
-fi
-
-# ───────────────────────────────────────────────────── 5. 依赖 + Prisma Client
-say "5/10 安装依赖并生成 Prisma Client"
+ENV_FILE="$(realpath -m -- "$ENV_FILE")"
 cd "$PROJECT_DIR"
-if [ -f package-lock.json ]; then
-  npm ci --no-audit --no-fund
-else
-  npm install --no-audit --no-fund
-fi
-npx prisma generate
-ok "依赖与 Prisma Client 就绪"
+[[ -f package-lock.json && -f prisma7.config.ts ]] || die "项目文件不完整"
+NODE_BIN="$(command -v node)" || die "请安装 Node.js 22 或更高版本"
+NPM_BIN="$(command -v npm)" || die "请安装 npm"
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' || die "需要 Node.js 22 或更高版本"
 
-# ───────────────────────────────────────────────────── 6. 迁移
-if [ "$SKIP_DB" = "1" ]; then
-  say "6/10 跳过迁移（--skip-db）"
-else
-  say "6/10 应用数据库迁移"
-  # ⚠️ 这一步不能省。旧 dump 里的 _prisma_migrations 可能比代码里的迁移少，
-  # 少的那几个迁移带来的新列会让所有查询报 42703「列不存在」。
-  #
-  # 另一条：确认用的是本地锁定的 prisma。仓库里没有 node_modules 时
-  # `npx prisma` 会去公网拉最新版（实测拉到 8.0.0-rc.30，把 migrate deploy
-  # 改名成 db migrate 了）。第 5 步已经 npm ci，这里再验一次更稳。
-  PRISMA_VER="$(npx prisma --version 2>/dev/null | sed -n 's/^prisma *: *//p' | head -1)"
-  case "$PRISMA_VER" in
-    7.*) ok "prisma $PRISMA_VER（与项目锁定一致）" ;;
-    "")  warn "读不到 prisma 版本，继续（第 5 步 npm ci 应已装好）" ;;
-    *)   die "prisma 版本是 $PRISMA_VER，项目锁的是 7.x。
-      多半是 node_modules 里没有 prisma，npx 从公网拉了一份。
-      先跑 npm ci 再重试。" ;;
-  esac
-  npx prisma migrate deploy
-  ok "迁移已全部应用"
-fi
-
-# ───────────────────────────────────────────────────── 7. 签名私钥体检
-if [ "$SKIP_DB" = "1" ]; then
-  say "7/10 跳过私钥体检（--skip-db）"
-else
-  say "7/10 体检签名私钥"
-  # 私钥刻意不随包、不随 dump 走。从备份恢复的数据里 signing_keys 有记录、
-  # 但 .keys-prod 是空的 —— 那种状态服务会自称 ready，签发时全 503。
-  SECRETS_ENV_FILE="$ENV_FILE" npx tsx scripts/repair-signing-keys.mts | tee /tmp/repair-keys.log
-  if grep -q "缺失" /tmp/repair-keys.log; then
-    warn "发现缺失的私钥，正在补齐（会生成新密钥并写回公钥）"
-    SECRETS_ENV_FILE="$ENV_FILE" npx tsx scripts/repair-signing-keys.mts --apply
-    ok "私钥已补齐"
-  else
-    ok "所有私钥文件都在"
+if [[ "$ONLY" != build ]]; then
+  [[ "$(id -u)" == 0 ]] || die "安装 systemd 单元需要 root"
+  [[ "$SERVICE_NAME" =~ ^[a-zA-Z][a-zA-Z0-9_.-]*$ && "$PG_CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die "服务名或容器名格式错误"
+  [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ && "$PORT" -le 65535 && "$BIND" =~ ^[a-zA-Z0-9.:_-]+$ ]] || die "监听地址或端口格式错误"
+  UNIT_PATH="/etc/systemd/system/$SERVICE_NAME.service"
+  SERVICE_USER="$SERVICE_NAME"
+  if [[ -f "$UNIT_PATH" ]]; then
+    previous_dir="$(systemctl show "$SERVICE_NAME" -p WorkingDirectory --value)"
+    [[ "$FORCE" == 1 || "$previous_dir" == "$PROJECT_DIR" ]] || die "同名单元已指向其他目录。请更换 --service-name，接管时使用 --force"
+    SERVICE_USER="$(systemctl show "$SERVICE_NAME" -p User --value)"
+    SERVICE_USER="${SERVICE_USER:-root}"
   fi
 fi
 
-# ───────────────────────────────────────────────────── 8. 构建
-say "8/10 构建"
-npm run build
-ok "构建完成"
-
-# ───────────────────────────────────────────────────── 9. systemd
-if [ "$ONLY" = "build" ]; then
-  say "9/10 跳过 systemd（--only=build）"
+if [[ "$ONLY" != systemd ]]; then
+  say "安装锁定依赖并生成 Prisma Client"
+  npm ci --include=dev --no-audit --no-fund
+  node_modules/.bin/prisma generate --config prisma7.config.ts
+  if [[ "$ONLY" == build ]]; then
+    npm run build
+    exit 0
+  fi
 else
-  say "9/10 安装 systemd 单元"
-  UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+  [[ -s .next/BUILD_ID && -x node_modules/.bin/tsx ]] || die "请先完成构建"
+fi
 
-  # 防呆：目标单元已存在且指向**另一个目录**时拒绝覆盖。
-  #
-  # 这条守卫是被真实事故逼出来的：我在 /tmp 里演练脚本，忘了它默认服务名是
-  # licensing-saas，结果把生产单元覆盖成了 WorkingDirectory=/tmp/... -p 3197，
-  # 生产服务当场指向一个临时目录。systemd 不会拦你，`systemctl restart` 也不会报错，
-  # 只会安静地跑起另一个目录里的代码。
-  #
-  # 要覆盖请显式 --force，或者用 --service-name 换个名字（部署第二实例就该这么做）。
-  if [ -f "$UNIT_PATH" ] && [ "$FORCE" = "0" ]; then
-    EXISTING_WD="$(sed -n 's|^WorkingDirectory=||p' "$UNIT_PATH" | head -1)"
-    if [ -n "$EXISTING_WD" ] && [ "$EXISTING_WD" != "$PROJECT_DIR" ]; then
-      echo
-      die "拒绝覆盖 $UNIT_PATH：它现在指向 $EXISTING_WD，不是 $PROJECT_DIR。
-      这多半意味着同名服务已经在跑了（生产实例？）。
-      部署第二实例请加 --service-name=另一个名字；
-      确实要接管这个单元，加 --force。"
+# 仅首台新容器可生成随机凭据。恢复和升级需要原密钥及数据库配置。
+if [[ ! -f "$ENV_FILE" ]]; then
+  [[ "$INIT_CORE" == 1 && "$WITH_DOCKER_PG" == 1 ]] || die "请先准备原环境文件或按 server.env.template 配置 $ENV_FILE"
+  [[ "${APP_BASE_URL:-}" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]] || die "请设置 APP_BASE_URL 为对外 HTTPS 根地址"
+  docker info >/dev/null || die "Docker 未就绪"
+  if docker container inspect "$PG_CONTAINER" >/dev/null 2>&1 || docker volume inspect "$PG_CONTAINER-data" >/dev/null 2>&1; then
+    die "已有数据库容器或数据卷，请先恢复原环境文件"
+  fi
+  mkdir -p -- "$(dirname "$ENV_FILE")"
+  node - "$ENV_FILE" "$SERVICE_NAME" <<'NODE'
+const { randomBytes } = require('node:crypto');
+const { writeFileSync } = require('node:fs');
+const generate = () => randomBytes(32).toString('base64url');
+const data = '/var/lib/' + process.argv[3];
+const origin = new URL(process.env.APP_BASE_URL).origin;
+const values = {
+  DEPLOYMENT_ENV: 'production',
+  LICENSE_DB_URL: 'postgresql://licensing:' + generate() + '@127.0.0.1:55432/licensing?schema=public',
+  SIGNING_KEY_DIR: data + '/keys-prod', BACKUP_LOCAL_DIR: data + '/backups',
+  APP_BASE_URL: origin, PUBLIC_API_BASE_URL: origin + '/api/v1', DEV_MAIL_SINK: 'false',
+  SESSION_SECRET: generate(), SECRETBOX_KEY: generate(),
+  BACKUP_ENCRYPTION_KEY: generate(), LICENSE_HMAC_PEPPER: generate(),
+  METRICS_TOKEN: generate(), BACKUP_PG_CLIENT: 'local',
+};
+const env = Object.entries(values).map(pair => pair.join('=')).join('\n') + '\n';
+writeFileSync(process.argv[2], env, { mode: 0o600, flag: 'wx' });
+NODE
+  say "已生成独立数据库口令和生产密钥，请妥善备份 $ENV_FILE"
+fi
+
+# 使用与 check:prod-env 相同的解析器。只导入部署所需的字段，环境文件不会当作 shell 执行。
+mapfile -d '' -t settings < <(node - "$ENV_FILE" <<'NODE'
+const { readFileSync } = require('node:fs');
+const { parse } = require('dotenv');
+try {
+  const env = parse(readFileSync(process.argv[2]));
+  if (env.SEED_CORE_ADMIN_PASSWORD !== undefined || env.ALLOW_DEMO_SEED === 'true') throw Error();
+  const db = new URL(env.LICENSE_DB_URL);
+  const user = decodeURIComponent(db.username);
+  const password = decodeURIComponent(db.password);
+  const name = decodeURIComponent(db.pathname.slice(1));
+  if (!['postgres:', 'postgresql:'].includes(db.protocol) || !db.hostname || !user || !password || !name ||
+      /[=/]/.test(name) || [name, user, password].some(value => value.includes('\0')) ||
+      ['local_dev_placeholder_only', 'licensing_dev_pw', 'REPLACE_DB_PASSWORD'].includes(password) ||
+      (db.searchParams.get('schema') || 'public') !== 'public' ||
+      ['host', 'hostaddr', 'port', 'database', 'dbname', 'user', 'password'].some(key => db.searchParams.has(key))) throw Error();
+  const fields = ['DEPLOYMENT_ENV', 'SIGNING_KEY_DIR', 'BACKUP_LOCAL_DIR', 'SESSION_SECRET',
+    'SECRETBOX_KEY', 'BACKUP_ENCRYPTION_KEY', 'LICENSE_HMAC_PEPPER', 'APP_BASE_URL'];
+  if (fields.some(key => !env[key]?.trim()) || env.DEV_MAIL_SINK !== 'false' ||
+      !['production', 'sandbox'].includes(env.DEPLOYMENT_ENV)) throw Error();
+  if (env.NODE_ENV && env.NODE_ENV !== 'production') throw Error();
+  const values = [env.LICENSE_DB_URL, env.DEPLOYMENT_ENV, env.SIGNING_KEY_DIR, env.BACKUP_LOCAL_DIR,
+    user, password, name, db.hostname, db.port || '5432', env.LICENSE_HMAC_PEPPER];
+  process.stdout.write(values.join('\0') + '\0');
+} catch {
+  process.exitCode = 1;
+}
+NODE
+)
+[[ "${#settings[@]}" == 10 ]] || die "检查环境文件中的 LICENSE_DB_URL、运行环境、独立目录和密钥，并移除临时 seed 变量"
+export LICENSE_DB_URL="${settings[0]}" DEPLOYMENT_ENV="${settings[1]}"
+SIGNING_KEY_DIR="$(realpath -m -- "${settings[2]}")"
+BACKUP_LOCAL_DIR="$(realpath -m -- "${settings[3]}")"
+export SIGNING_KEY_DIR BACKUP_LOCAL_DIR
+PG_USER="${settings[4]}"
+PG_PASS="${settings[5]}"
+PG_DB="${settings[6]}"
+PG_HOST="${settings[7]}"
+PG_PORT="${settings[8]}"
+export LICENSE_HMAC_PEPPER="${settings[9]}"
+unset settings
+if [[ "$DEPLOYMENT_ENV" == production ]]; then
+  npm run check:prod-env -- --env-file "$ENV_FILE"
+fi
+[[ "$SIGNING_KEY_DIR" != "$PROJECT_DIR/.keys" && "$SIGNING_KEY_DIR" != "$BACKUP_LOCAL_DIR" ]] || die "密钥与备份需要独立目录"
+
+# 仅为首次部署建立运行账号。已有目录保留原属主，以实际服务身份检查能否访问。
+if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+  [[ ! -f "$UNIT_PATH" ]] || die "原服务账号不存在，请先恢复"
+  useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+as_service() { runuser -u "$SERVICE_USER" -- "$@"; }
+as_service test -r package.json || die "服务账号无法读取项目目录，请检查父目录权限"
+as_service test -x "$NODE_BIN" && as_service test -x "$NPM_BIN" || die "请确认服务账号可以执行 Node.js 和 npm"
+for data_dir in "$SIGNING_KEY_DIR" "$BACKUP_LOCAL_DIR"; do
+  if [[ ! -d "$data_dir" ]]; then
+    if [[ "$data_dir" == "$SIGNING_KEY_DIR" && "$INIT_CORE" == 0 ]]; then
+      die "缺少签名私钥目录，请恢复原始签名私钥"
+    fi
+    install -d -m 0700 -o "$SERVICE_USER" -- "$data_dir"
+  fi
+  as_service test -w "$data_dir" && as_service test -x "$data_dir" || die "请检查服务账号对 $data_dir 的写入与访问权限"
+done
+
+if [[ "$WITH_DOCKER_PG" == 1 || -n "$RESTORE_DUMP" ]]; then
+  [[ "$PG_HOST" == 127.0.0.1 || "$PG_HOST" == localhost ]] || die "容器操作要求 LICENSE_DB_URL 使用本机回环地址"
+  if [[ "$WITH_DOCKER_PG" == 1 ]]; then
+    if docker container inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+      docker start "$PG_CONTAINER" >/dev/null
+    else
+      POSTGRES_PASSWORD="$PG_PASS" docker run -d --name "$PG_CONTAINER" --restart unless-stopped \
+        -p "127.0.0.1:$PG_PORT:5432" -e POSTGRES_USER="$PG_USER" -e POSTGRES_PASSWORD \
+        -e POSTGRES_DB="$PG_DB" -v "$PG_CONTAINER-data:/var/lib/postgresql/data" postgres:16-alpine >/dev/null
     fi
   fi
+  docker port "$PG_CONTAINER" 5432/tcp | grep -Fx "127.0.0.1:$PG_PORT" >/dev/null || die "容器映射与 LICENSE_DB_URL 不一致"
+  pg_exec() {
+    PGPASSWORD="$PG_PASS" docker exec -i -e PGPASSWORD "$PG_CONTAINER" "$1" \
+      -h 127.0.0.1 -U "$PG_USER" -d "$PG_DB" "${@:2}"
+  }
+  for attempt in {1..60}; do
+    if pg_exec psql -X -w -Atqc 'select 1' </dev/null >/dev/null 2>&1; then break; fi
+    [[ "$attempt" != 60 ]] || die "未能连接容器内目标库，请检查服务状态及数据库配置"
+    sleep 1
+  done
+fi
 
-  cat > "$UNIT_PATH" <<UNITEOF
+if [[ -n "$RESTORE_DUMP" ]]; then
+  say "检查恢复目标是否为空库"
+  empty="$(pg_exec psql -X -w -v ON_ERROR_STOP=1 -Atq <<'SQL'
+SELECT NOT EXISTS (
+  SELECT FROM pg_namespace n
+  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND (
+    n.nspname <> 'public'
+    OR EXISTS (SELECT FROM pg_class WHERE relnamespace = n.oid)
+    OR EXISTS (SELECT FROM pg_type WHERE typnamespace = n.oid)
+    OR EXISTS (SELECT FROM pg_proc WHERE pronamespace = n.oid)
+  )
+) AND NOT EXISTS (SELECT FROM pg_largeobject_metadata);
+SQL
+)"
+  [[ "$empty" == t ]] || die "目标库已有对象，请创建新的空库用于恢复"
+  pg_exec pg_restore -w --single-transaction --exit-on-error --no-owner --no-privileges < "$RESTORE_DUMP" ||
+    die "恢复失败，停止部署。请核查备份与目标库状态"
+fi
+unset PG_PASS
+
+if [[ "$ONLY" != systemd ]]; then
+  if [[ "$SKIP_DB" == 0 ]]; then
+    say "应用数据库迁移"
+    node_modules/.bin/prisma migrate deploy --config prisma7.config.ts
+  fi
+  say "构建生产版本"
+  npm run build
+fi
+
+if [[ "$INIT_CORE" == 1 ]]; then
+  say "初始化空库的管理员、角色和签名密钥"
+  if [[ -z "$admin_email" ]]; then
+    read -r -p '管理员邮箱：' admin_email
+    [[ -n "$admin_email" ]] || die "管理员邮箱必填"
+  fi
+  if [[ -z "$admin_password" ]]; then
+    IFS= read -r -s -p '管理员口令：' admin_password
+    printf '\n'
+  fi
+  SEED_MODE=core SEED_CORE_ADMIN_EMAIL="$admin_email" SEED_CORE_ADMIN_PASSWORD="$admin_password" \
+    as_service "$NPM_BIN" run db:seed
+  unset admin_email admin_password
+fi
+
+# 按服务账号核对现有密钥对。轮换和灾备恢复均由运营方显式执行。
+say "检查活动和待启用签名密钥"
+as_service "$NODE_BIN" --input-type=module <<'NODE'
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { Client } from 'pg';
+const client = new Client({ connectionString: process.env.LICENSE_DB_URL });
+try {
+  await client.connect();
+  const { rows } = await client.query(
+    "SELECT status, private_key_ref, public_key FROM signing_keys WHERE status IN ('active', 'staged')"
+  );
+  if (!rows.some(row => row.status === 'active')) {
+    console.error('缺少活动签名密钥。仅全新空库可使用 --init-core，旧库请恢复原始密钥与数据。');
+    process.exitCode = 1;
+  }
+  for (const row of rows) {
+    const file = join(process.env.SIGNING_KEY_DIR, basename(row.private_key_ref));
+    const privateKey = createPrivateKey(readFileSync(file));
+    const key = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    if (!key.equals(row.public_key)) throw Error();
+  }
+} catch {
+  console.error('请检查数据库连接、签名私钥读权限及其与原始公钥的匹配情况。');
+  process.exitCode = 1;
+} finally {
+  await client.end();
+}
+NODE
+
+# 只调整当前项目的构建缓存。已有签名和备份目录沿用原权限。
+install -d -m 0750 -o "$SERVICE_USER" .next/cache
+say "安装并启动 $SERVICE_NAME"
+cat > "$UNIT_PATH" <<UNIT
 [Unit]
-Description=Licensing SaaS (Next.js) on ${BIND}:${PORT}
+Description=Licensing SaaS (Next.js) on $BIND:$PORT
 After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${PROJECT_DIR}
+User=$SERVICE_USER
+WorkingDirectory=$PROJECT_DIR
 Environment=NODE_ENV=production
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EnvironmentFile=${ENV_FILE}
-ExecStart=/usr/bin/npm run start -- -p ${PORT} -H ${BIND}
+Environment="PATH=$(dirname "$NODE_BIN"):$(dirname "$NPM_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+EnvironmentFile=$ENV_FILE
+ExecStart="$NPM_BIN" run start -- -p $PORT -H $BIND
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGTERM
@@ -345,54 +324,22 @@ TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target
-UNITEOF
-  systemctl daemon-reload
-  systemctl enable "$SERVICE_NAME" >/dev/null
-  systemctl restart "$SERVICE_NAME"
-  ok "已启用并重启 $SERVICE_NAME"
-fi
+UNIT
+systemctl daemon-reload
+systemctl enable "$SERVICE_NAME" >/dev/null
+systemctl restart "$SERVICE_NAME"
 
-# ───────────────────────────────────────────────────── 10. 真验证
-if [ "$ONLY" = "build" ] || [ "$SKIP_DB" = "1" ]; then
-  say "10/10 跳过运行时验证"
-else
-  say "10/10 真验证（等 20 秒让服务起来）"
-  for _ in $(seq 1 20); do
-    curl -fsS "http://${BIND}:${PORT}/health/live" >/dev/null 2>&1 && break
-    sleep 1
-  done
-
-  code() { curl -s -o /dev/null -w "%{http_code}" "$1"; }
-  LIVE=$(code "http://${BIND}:${PORT}/health/live")
-  READY=$(code "http://${BIND}:${PORT}/health/ready")
-  LOGIN=$(code "http://${BIND}:${PORT}/login")
-  ROOT=$(code "http://${BIND}:${PORT}/")
-
-  echo "    /health/live   $LIVE  （期望 200）"
-  echo "    /health/ready  $READY （期望 200；503 看下面这句里的 checks 字段）"
-  echo "    /login         $LOGIN （期望 200）"
-  echo "    /              $ROOT  （期望 307，跳到 /app/dashboard）"
-
-  if [ "$READY" != "200" ]; then
-    echo "    ready 详情：$(curl -s "http://${BIND}:${PORT}/health/ready")"
-    warn "not_ready 常见两种：signing_key_unreadable（私钥文件缺，跑第 7 步）、"
-    warn "database 有错（连接串错或库没起）"
-  fi
-
-  ERRS=$(journalctl -u "$SERVICE_NAME" --since "-3min" --no-pager 2>/dev/null | grep -icE "error|exception" || true)
-  # grep -c 在没有匹配时返回退出码 1，配合 `set -e` 会直接退脚本，
-  # 所以上面必须 `|| true`；这也是最容易写错的一行。
-  echo "    journalctl error/exception 计数：${ERRS}（期望 0）"
-
-  if [ "$LIVE" = "200" ] && [ "$READY" = "200" ] && [ "$LOGIN" = "200" ] && [ "$ROOT" = "307" ] && [ "$ERRS" = "0" ]; then
-    echo
-    echo "${GREEN}全部通过。${NC} 下一步："
-    echo "  1) 配反向代理与证书：docs/DEPLOY-v15.md §8"
-    echo "  2) 去后台改掉种子密码：owner@xinglan.dev / License#2026（若用 SEED_MODE=core 干净首启则免，见 docs/DEPLOY-v15.md §4.2 干净首启）"
-    echo "  3) 配异地备份：docs/DEPLOY-v15.md §9"
-  else
-    echo
-    warn "有项目没达标，先别上线。排查顺序：docs/DEPLOY-v15.md §13"
-    exit 1
-  fi
-fi
+say "检查服务和就绪状态"
+PROBE_HOST="$BIND"
+if [[ "$BIND" == *:* ]]; then PROBE_HOST="[$BIND]"; fi
+status_code() {
+  curl -s --max-time 5 -o /dev/null -w '%{http_code}' "http://$PROBE_HOST:$PORT$1" || true
+}
+for attempt in {1..30}; do
+  if [[ "$(status_code /health/ready)" == 200 ]]; then break; fi
+  [[ "$attempt" != 30 ]] || die "就绪检查未通过，请检查数据库、签名私钥及服务日志"
+  sleep 1
+done
+systemctl is-active --quiet "$SERVICE_NAME" || die "systemd 服务未运行"
+[[ "$(status_code /health/live)" == 200 && "$(status_code /login)" == 200 ]] || die "存活或登录页面检查失败"
+say "$SERVICE_NAME 已通过就绪、存活与登录页面检查"

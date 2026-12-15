@@ -207,7 +207,7 @@ PY
 #      可执行位只有 scripts/deploy-bootstrap.sh、offsite-key-backup.sh、sandbox-bootstrap.sh 三个 0o755
 ```
 
-**为什么只打 git 跟踪的文件是对的**：本机 `git ls-files` 里 **0 条** 命中 `.env`/`.keys`/`.backups`（`.gitignore` 已经把它们排掉了），而 `.env.example` 在跟踪列表里（模板必须带）。实测两个包的敏感命中都只有 `.env.example` 这一条，是真需要带的模板。
+**为什么只打 git 跟踪的文件是对的**：本机 `git ls-files` 里不应有 `.env`、`.keys` 或 `.backups` 文件。生产配置模板为根目录的 `server.env.template`，它仅供服务器配置参考，不应直接作为已填好的生产环境文件。
 
 **解压后必须做的事**（打包不包含、也不该包含的）：
 
@@ -569,7 +569,7 @@ echo "METRICS_TOKEN=$(node -e "console.log(require('node:crypto').randomBytes(16
 
 本机实测各值长度：四把密钥都是 **43 字符**（32 字节 base64url 无填充），`METRICS_TOKEN` 是 **32 字符**（16 字节 hex）。
 
-**这四把必须互相独立**，不能一把顶四把。理由在 `.env.example` 里写了：生命周期不同，换会话密钥不该连带废掉所有密文。
+**这四把必须互相独立**，不能一把顶四把。生命周期不同，换会话密钥不该连带废掉所有密文；生产配置项见根目录的 `server.env.template`。
 
 ### 5.2 生产环境文件
 

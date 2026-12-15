@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiRequest, ClientApiError } from "@/lib/client/api";
 
@@ -41,33 +41,40 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<SessionState["status"]>("loading");
   const [session, setSession] = useState<SessionPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pending = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const payload = await apiRequest<SessionPayload>("/api/v1/auth/session");
-      setSession(payload);
-      setStatus("ready");
-      setError(null);
-    } catch (cause) {
-      if (cause instanceof ClientApiError && cause.status === 401) {
+  const load = useCallback(() => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    return apiRequest<SessionPayload>("/api/v1/auth/session", { signal }).then(
+      (payload) => {
+        if (signal.aborted) return;
+        setSession(payload);
+        setStatus("ready");
+        setError(null);
+      },
+      (cause: unknown) => {
+        if (signal.aborted) return;
+        const expired = cause instanceof ClientApiError && cause.status === 401;
+        setError(expired ? null : cause instanceof Error ? cause.message : "加载会话失败");
         setSession(null);
         setStatus("unauthenticated");
-        setError(null);
-        return;
-      }
-      setError(cause instanceof Error ? cause.message : "加载会话失败");
-      setStatus("unauthenticated");
-    }
+      },
+    );
   }, []);
 
   useEffect(() => {
     void load();
+    return () => pending.current?.abort();
   }, [load]);
 
   const logout = useCallback(async () => {
     try {
       await apiRequest("/api/v1/auth/logout", { method: "POST" });
     } finally {
+      pending.current?.abort();
       setSession(null);
       setStatus("unauthenticated");
       router.replace("/login");

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ApiError, okResponse, readJson } from "@/lib/http/api";
 import { withServerAssertion } from "@/lib/http/server-api";
+import { assertServerCredentialScope } from "@/lib/services/server-auth";
 import { prisma } from "@/lib/db";
 import { toPrismaBytes } from "@/lib/auth/totp";
 import { computeEffectiveState } from "@/lib/domain/effective-status";
@@ -27,6 +28,7 @@ const schema = z.object({
  */
 export async function POST(req: NextRequest) {
   return withServerAssertion(req, async ({ identity: server, requestId }) => {
+    await assertServerCredentialScope(server, "server:check");
     const body = await readJson(req, schema);
 
     if (body.product_id && body.product_id !== server.productId) {

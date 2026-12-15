@@ -193,4 +193,26 @@ export async function authenticateServerAssertion(input: {
   };
 }
 
+/** Enforce the current scope grant on a credential authenticated by private_key_jwt. */
+export async function assertServerCredentialScope(identity: ServerIdentity, scope: string): Promise<void> {
+  const credential = await prisma.product_credentials.findFirst({
+    where: {
+      id: identity.credentialId,
+      organization_id: identity.organizationId,
+      product_id: identity.productId,
+      client_id: identity.clientId,
+      credential_type: "confidential_server",
+      status: "active",
+      environment: config.credentialEnvironment,
+    },
+    select: { scopes: true, expires_at: true },
+  });
+  if (!credential || (credential.expires_at && credential.expires_at.getTime() <= Date.now())) {
+    throw new ApiError(401, "CLIENT_AUTH_FAILED", "服务端凭证无效或已停用");
+  }
+  if (!credential.scopes.includes(scope)) {
+    throw new ApiError(403, "FORBIDDEN", `该服务端凭证缺少 scope：${scope}`);
+  }
+}
+
 export const SERVER_ASSERTION_TYPE = ASSERTION_TYPE;

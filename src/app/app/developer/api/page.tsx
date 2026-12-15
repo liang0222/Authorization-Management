@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -126,17 +126,12 @@ function ApiGuideInner() {
     [activeCredentials, selectedId],
   );
 
-  const [origin, setOrigin] = useState("");
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; latencyMs: number; body: unknown; status: number } | null>(null);
 
-  useEffect(() => {
-    setOrigin(window.location.origin);
-  }, []);
-
   const clientId = selected?.clientId ?? "pc_xxxxxxxxxxxxxxxxxxxxxxxx";
   const productName = selected?.product.name ?? "尚未创建凭证";
-  const baseUrl = origin || "http://localhost:3000";
+  const baseUrl = typeof window === "undefined" ? "http://localhost:3000" : window.location.origin;
 
   const curlSnippet = `# 1) 申请签名挑战
 curl -X POST ${baseUrl}/api/v1/activation-challenges \\

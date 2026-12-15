@@ -18,7 +18,10 @@ import { CodeBlock } from "@/components/developers/code-block";
 export const instant = false;
 
 
-export const metadata: Metadata = { title: "快速开始" };
+export const metadata: Metadata = {
+  title: "用 Python 接入软件授权 API",
+  description: "用 Python 生成设备密钥，完成挑战签名、授权码激活和首次心跳，核对返回的授权状态与设备权限。",
+};
 
 /**
  * 示例脚本按实例的沙箱基址生成。

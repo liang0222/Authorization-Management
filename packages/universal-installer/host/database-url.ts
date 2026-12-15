@@ -10,7 +10,7 @@
  * 实例判成「连不上库」。
  */
 export const DEFAULT_DATABASE_URL =
-  "postgresql://licensing:licensing_dev_pw@127.0.0.1:55432/licensing?schema=public";
+  "postgresql://licensing:local_dev_placeholder_only@127.0.0.1:55432/licensing?schema=public";
 
 export function hostDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.LICENSE_DB_URL?.trim();
