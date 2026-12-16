@@ -334,15 +334,16 @@ export async function activate(
 
     // 消费挑战必须是数据库条件更新。单靠事务外的 consumed_at 预查会让两个使用不同
     // 幂等键的并发请求都通过预查，尤其是同一授权被设备重试激活的路径。
+    const challengeConsumedAt = new Date();
     const consumedChallenge = await tx.$queryRaw<Array<{ id: string }>>`
       UPDATE activation_challenges
-      SET consumed_at = clock_timestamp()
+      SET consumed_at = ${challengeConsumedAt}
       WHERE id = ${challenge.id}::uuid
         AND organization_id = ${client.organizationId}::uuid
         AND product_id = ${client.productId}::uuid
         AND device_instance_id = ${input.deviceInstanceId}
         AND consumed_at IS NULL
-        AND expires_at > clock_timestamp()
+        AND expires_at > ${challengeConsumedAt}
       RETURNING id
     `;
     if (consumedChallenge.length === 0) {

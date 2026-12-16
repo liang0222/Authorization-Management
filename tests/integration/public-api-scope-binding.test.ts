@@ -194,6 +194,17 @@ describe("公开客户端 scope 与 token 绑定", () => {
       idempotencyKey: `offline-activation-${suffix}`,
     });
     expect(secondActivated.status).toBe(201);
+    const signingKey = await adminJson(owner, "/api/v1/admin/signing-keys", {
+      method: "POST",
+      body: JSON.stringify({ productId }),
+    });
+    expect(signingKey.status).toBe(201);
+    const activeKeys = await adminJson<{ items: Array<{ productId: string; status: string }> }>(
+      owner,
+      `/api/v1/admin/signing-keys?productId=${productId}&status=active`,
+    );
+    expect(activeKeys.status).toBe(200);
+    expect(activeKeys.json.data!.items.some((key) => key.productId === productId && key.status === "active")).toBe(true);
 
     const grantKey = `offline-grant-${suffix}`;
     const grant = await publicRequest<{ serial: string }>("/api/v1/offline-grants", {
@@ -202,7 +213,7 @@ describe("公开客户端 scope 与 token 绑定", () => {
       body: {},
       idempotencyKey: grantKey,
     });
-    expect(grant.status).toBe(201);
+    expect(grant.status, JSON.stringify(grant.json)).toBe(201);
 
     const missingBearerReplay = await publicRequest("/api/v1/offline-grants", {
       clientId: offlineClient,
