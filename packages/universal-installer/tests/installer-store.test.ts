@@ -293,26 +293,29 @@ describe("安装状态读取", () => {
   it("优先用数据库安装记录重建锁，跳过业务表探测", async () => {
     vi.mocked(Client.prototype.connect).mockResolvedValue(undefined);
     const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ set_config: "\"public\"" }] })
       .mockResolvedValueOnce({ rows: [{ records: true, orgs: true }] })
       .mockResolvedValueOnce({ rows: [{ installed_at: new Date(), project_version: "1.2.0" }] });
     vi.spyOn(Client.prototype, "query").mockImplementation(query);
     expect(await readSnapshot(options)).toMatchObject({ source: "database", projectVersion: "1.2.0" });
     expect(await readSnapshot(options)).toMatchObject({ source: "lock", projectVersion: "1.2.0" });
     expect(Client.prototype.connect).toHaveBeenCalledTimes(1);
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
   });
 
   it("空库可安装，有业务数据的旧实例自动接管", async () => {
     vi.mocked(Client.prototype.connect).mockResolvedValue(undefined);
     const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ set_config: "\"public\"" }] })
       .mockResolvedValueOnce({ rows: [{ records: false, orgs: false }] })
+      .mockResolvedValueOnce({ rows: [{ set_config: "\"public\"" }] })
       .mockResolvedValueOnce({ rows: [{ records: false, orgs: true }] })
       .mockResolvedValueOnce({ rows: [{ installed: true }] });
     vi.spyOn(Client.prototype, "query").mockImplementation(query);
     expect(await readSnapshot(options)).toMatchObject({ state: "UNINSTALLED" });
     expect(await readSnapshot(options)).toMatchObject({ state: "INSTALLED", source: "adopted" });
     expect(Client.prototype.connect).toHaveBeenCalledTimes(2);
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(5);
   });
 });
 

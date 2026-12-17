@@ -193,7 +193,7 @@ function CustomersPageInner() {
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
-                <Link href={`/app/licenses?customerId=${row.id}&issue=1`}>
+                <Link href={`/app/licenses?customerId=${row.id}&action=issue`}>
                   <Plus className="size-3.5" /> 签发授权
                 </Link>
               </DropdownMenuItem>

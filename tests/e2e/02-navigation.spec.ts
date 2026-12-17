@@ -73,3 +73,23 @@ test.describe("侧边栏导航", () => {
     }
   });
 });
+
+test.describe("表格行内控件", () => {
+  test("客户操作菜单点击不会触发行导航，并能进入预选客户的签发页", async ({ page }) => {
+    const response = await page.request.get("/api/v1/admin/lookups");
+    expect(response.ok()).toBe(true);
+    const customer = (await response.json()).data.customers[0] as { id: string; name: string } | undefined;
+    if (!customer) throw new Error("回归用例需要种子客户");
+    await page.goto(`/app/customers?q=${encodeURIComponent(customer.name)}`);
+    const customerMenu = page.getByRole("button", { name: `客户 ${customer.name} 的操作菜单`, exact: true }).first();
+    await expect(customerMenu).toBeVisible();
+    await customerMenu.click();
+    await expect(page).toHaveURL(/\/app\/customers(?:\?.*)?$/);
+
+    await page.getByRole("menuitem", { name: /签发授权/ }).click();
+    await expect(page).toHaveURL(/\/app\/licenses\?customerId=[^&]+&action=issue$/);
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText("签发授权")).toBeVisible();
+    await expect(drawer.locator("#customer")).toContainText(customer.name);
+  });
+});

@@ -23,7 +23,7 @@ describe("备份暂存清理的组织隔离", () => {
     const databaseUrl = process.env.LICENSE_DB_URL ?? "";
     if (!databaseUrl.includes("licensing_stage5")) {
       throw new Error(
-        `拒绝在非阶段5临时库上运行暂存清理隔离测试（LICENSE_DB_URL=${databaseUrl || "<未设置>"}）。`,
+        `拒绝在非阶段5临时库上运行暂存清理隔离测试（LICENSE_DB_URL=${databaseUrl ? "<已设置但不是阶段库>" : "<未设置>"}）。`,
       );
     }
 

@@ -2,19 +2,22 @@ import type { NextRequest } from "next/server";
 import { ApiError, requestMeta, toErrorResponse } from "@/lib/http/api";
 import { recordVerification } from "@/lib/domain/audit";
 import { authenticateServerAssertion, SERVER_ASSERTION_TYPE, type ServerIdentity } from "@/lib/services/server-auth";
+import { looksLikeServerToken, verifyServerToken } from "@/lib/services/server-token";
 import { enforceRateLimit, ruleForRoute } from "@/lib/services/rate-limit-store";
 
 /**
  * 服务端可信调用的统一入口（规格 4.12 / 27.4）。
  *
  * 与 `withPublic` 的差别：
- * - 认证是私钥签名断言（private_key_jwt），不是 X-Client-ID。
- * - 断言可以放在请求体（`client_assertion`）或 `Authorization: Bearer`（JWT）里，
- *   两种写法都在 OAuth 生态里常见，SDK 可以任选。
+ * - 认证支持私钥签名断言（private_key_jwt）或 OAuth 服务端访问令牌，不认 X-Client-ID。
+ * - 断言可以放在请求体（`client_assertion`）或 `Authorization: Bearer` 里；
+ *   Bearer 中带 `token_use: server_access` 的 JWT 会先走 access-token 验签。
  * - 同样写验证日志、同样分层限流。
  */
 export interface ServerScope {
   identity: ServerIdentity;
+  /** Scopes carried by a server access token; null for a directly authenticated assertion. */
+  tokenScopes: string[] | null;
   requestId: string;
   ip: string | null;
   method: string;
@@ -30,8 +33,19 @@ export async function withServerAssertion(
   let status = 500;
   let errorCode: string | null = null;
   try {
-    const { assertion, assertionType } = await readAssertion(req);
-    identity = await authenticateServerAssertion({ assertion, assertionType });
+    const bearer = bearerToken(req);
+    let tokenScopes: string[] | null = null;
+    if (bearer && looksLikeServerToken(bearer)) {
+      const verification = await verifyServerToken(bearer);
+      if (!verification.ok) {
+        throw new ApiError(401, "CLIENT_AUTH_FAILED", "服务端访问令牌无效或已过期");
+      }
+      identity = verification.identity;
+      tokenScopes = verification.claims.scope;
+    } else {
+      const { assertion, assertionType } = await readAssertion(req);
+      identity = await authenticateServerAssertion({ assertion, assertionType });
+    }
 
     const rule = ruleForRoute(new URL(req.url).pathname);
     const limit = await enforceRateLimit({
@@ -43,6 +57,7 @@ export async function withServerAssertion(
 
     const response = await handler({
       identity,
+      tokenScopes,
       requestId: meta.requestId,
       ip: meta.ip,
       method: meta.method,
@@ -74,18 +89,15 @@ export async function withServerAssertion(
 }
 
 /**
- * 从 Authorization: Bearer 或请求体读取断言。
+ * 从 Authorization: Bearer 或请求体读取 private_key_jwt 断言。
  * 请求体只能读一次，这里用 clone() 读副本，业务 handler 仍能正常 `req.json()`。
  */
 async function readAssertion(
   req: NextRequest,
 ): Promise<{ assertion: string | null; assertionType: string | null }> {
-  const header = req.headers.get("authorization");
-  if (header?.startsWith("Bearer ")) {
-    const token = header.slice(7).trim();
-    if (token.split(".").length === 3) {
-      return { assertion: token, assertionType: SERVER_ASSERTION_TYPE };
-    }
+  const token = bearerToken(req);
+  if (token && token.split(".").length === 3) {
+    return { assertion: token, assertionType: SERVER_ASSERTION_TYPE };
   }
   const cloned = req.clone();
   let body: { client_assertion?: unknown; client_assertion_type?: unknown } = {};
@@ -98,4 +110,10 @@ async function readAssertion(
   const assertionType =
     typeof body.client_assertion_type === "string" ? body.client_assertion_type : null;
   return { assertion, assertionType };
+}
+
+function bearerToken(req: NextRequest): string | null {
+  const authorization = req.headers.get("authorization");
+  const match = authorization?.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || null;
 }

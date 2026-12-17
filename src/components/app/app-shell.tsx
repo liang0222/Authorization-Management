@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Sidebar, useSidebarCollapsed } from "@/components/app/sidebar";
@@ -135,13 +135,16 @@ function RouteBridge({ onNavigate }: { onNavigate: () => void }) {
   const { status } = useSession();
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const search = searchParams.toString();
 
   useEffect(() => {
     if (status === "unauthenticated") {
-      const next = encodeURIComponent(pathname ?? "/app/dashboard");
+      const currentRoute = (pathname ?? "/app/dashboard") + (search ? "?" + search : "");
+      const next = encodeURIComponent(currentRoute);
       router.replace(`/login?next=${next}`);
     }
-  }, [status, router, pathname]);
+  }, [status, router, pathname, search]);
 
   useEffect(() => {
     onNavigate();

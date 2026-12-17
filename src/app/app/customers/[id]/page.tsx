@@ -250,7 +250,7 @@ function CustomerDetailInner() {
             ) : null}
             {canIssue ? (
               <Button size="sm" asChild>
-                <Link href={`/app/licenses?customerId=${customer.id}&issue=1`}>
+                <Link href={`/app/licenses?customerId=${customer.id}&action=issue`}>
                   <Plus className="size-3.5" /> 签发授权
                 </Link>
               </Button>
@@ -303,7 +303,7 @@ function CustomerDetailInner() {
                 action={
                   canIssue ? (
                     <Button size="sm" asChild>
-                      <Link href={`/app/licenses?customerId=${customer.id}&issue=1`}>
+                      <Link href={`/app/licenses?customerId=${customer.id}&action=issue`}>
                         <Plus className="size-3.5" /> 签发授权
                       </Link>
                     </Button>

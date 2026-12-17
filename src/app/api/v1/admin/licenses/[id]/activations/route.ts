@@ -19,7 +19,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
       prisma.activations.findMany({
         where,
         include: { devices: true },
-        orderBy: { activated_at: "desc" },
+        orderBy: [{ activated_at: "desc" }, { id: "desc" }],
         skip: query.skip,
         take: query.pageSize,
       }),

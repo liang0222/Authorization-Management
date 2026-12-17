@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, randomUUID, verify as cryptoVerify } from "node:crypto";
+import { createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as cryptoVerify } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { ApiError, apiError } from "@/lib/http/api";
 import { addDuration, formatDuration } from "@/lib/domain/period";
@@ -142,6 +142,39 @@ export async function assertRefreshTokenBinding(client: PublicClient, refreshTok
   }
 }
 
+/** Decode and canonicalize a device key to the Ed25519 SPKI DER representation we persist. */
+export function normalizeDevicePublicKey(publicKey: string | Uint8Array): Buffer<ArrayBuffer> {
+  let key;
+  try {
+    const der = typeof publicKey === "string" ? Buffer.from(publicKey, "base64url") : Buffer.from(publicKey);
+    key = createPublicKey({ key: der, format: "der", type: "spki" });
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "public_key 必须是合法的 Ed25519 SPKI 公钥");
+  }
+  if (key.asymmetricKeyType !== "ed25519") {
+    throw new ApiError(400, "INVALID_REQUEST", "public_key 必须是 Ed25519 公钥");
+  }
+  const canonical = key.export({ type: "spki", format: "der" }) as Buffer;
+  const normalized = Buffer.alloc(canonical.length);
+  canonical.copy(normalized);
+  return normalized;
+}
+
+/** Constant-time comparison of canonical Ed25519 SPKI DER values. Invalid/missing data fails closed. */
+export function devicePublicKeysMatch(
+  storedKey: Uint8Array | null,
+  presentedKey: Uint8Array,
+): boolean {
+  if (!storedKey) return false;
+  try {
+    const storedDer = normalizeDevicePublicKey(storedKey);
+    const presentedDer = normalizeDevicePublicKey(presentedKey);
+    return storedDer.length === presentedDer.length && timingSafeEqual(storedDer, presentedDer);
+  } catch {
+    return false;
+  }
+}
+
 /** 1. 创建设备挑战（nonce 一次性消费，5 分钟有效）。 */
 export async function createChallenge(
   client: PublicClient,
@@ -153,13 +186,7 @@ export async function createChallenge(
   },
 ) {
   await assertPublicClientScope(client, "activation:create");
-  let publicKeyDer: Buffer;
-  try {
-    publicKeyDer = Buffer.from(input.publicKey, "base64url");
-    createPublicKey({ key: publicKeyDer, format: "der", type: "spki" });
-  } catch {
-    throw new ApiError(400, "INVALID_REQUEST", "public_key 必须是 base64url 编码的 Ed25519 SPKI 公钥");
-  }
+  normalizeDevicePublicKey(input.publicKey);
 
   const challengeId = randomUUID();
   const nonce = randomBytes(32).toString("base64url");
@@ -274,7 +301,7 @@ export async function activate(
     throw new ApiError(400, "INVALID_REQUEST", "挑战与产品/设备不匹配");
   }
 
-  const publicKeyDer = Buffer.from(input.publicKey, "base64url");
+  const publicKeyDer = normalizeDevicePublicKey(input.publicKey);
   const messageInput = {
     challengeId: challenge.challenge_id,
     nonce: challenge.nonce,
@@ -392,6 +419,9 @@ export async function activate(
       include: { devices: true },
     });
     if (existing) {
+      if (!devicePublicKeysMatch(existing.devices.public_key, publicKeyDer)) {
+        throw new ApiError(401, "CLIENT_AUTH_FAILED", "设备公钥与已登记密钥不匹配");
+      }
       const rotated = await tx.activations.update({
         where: { id: existing.id },
         data: { token_version: { increment: 1 }, last_seen_at: now },

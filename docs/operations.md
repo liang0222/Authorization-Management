@@ -26,7 +26,7 @@ npm run verify            # typecheck + ESLint + OpenAPI lint + unit/installer t
 LICENSE_DB_URL="${INTEGRATION_DB_URL:?先设置一次性集成库 URL}" \
   TEST_BASE_URL=http://127.0.0.1:3102 \
   TEST_PUBLIC_CLIENT_ID=pc_sandbox_desktop_4a91c7e3b2 \
-  npx vitest run -c vitest.integration.config.ts
+  npx vitest run -c vitest.integration.config.mjs
 
 # 3) 打不可变标签（禁止用 latest 部署）
 git tag -a v1.5.1 -m "v1.5.1"

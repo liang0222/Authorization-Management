@@ -21,6 +21,7 @@ const ERROR_GUIDANCE: Record<
   { meaning: string; action: string }
 > = {
   INVALID_REQUEST: { meaning: "请求体字段缺失或格式不对", action: "按提示修字段；不要重试" },
+  PAYLOAD_TOO_LARGE: { meaning: "请求体超过接口允许的字节上限", action: "缩小请求体后重试" },
   CLIENT_AUTH_FAILED: {
     meaning: "X-Client-ID 无效、设备签名验不过、令牌过期",
     action: "检查密钥与签名原文；令牌过期则重新激活或心跳",

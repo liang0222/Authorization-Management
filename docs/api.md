@@ -72,11 +72,13 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/v1/auth/login` | body `{email, password, totp?}`；成功同时下发 `lic_session`（HttpOnly）与 `lic_csrf`（可读） |
+| POST | `/api/v1/auth/login` | body `{email, password, totp?, organizationId?}`；单组织登录或选择组织后下发 `lic_session`（HttpOnly）与 `lic_csrf`（可读） |
 | POST | `/api/v1/auth/logout` | 吊销当前会话 |
 | GET | `/api/v1/auth/session` | 返回 `{user, organization, role, permissions[], navGroups[]}` |
 | POST | `/api/v1/auth/forgot-password` | 防枚举：无论邮箱是否存在都返回相同文案；开发模式回传 `devResetUrl` |
 | POST | `/api/v1/auth/reset-password` | 改密成功后吊销该用户全部会话 |
+
+账号加入多个启用组织时，首次凭据与 MFA 校验成功后会返回 `data.organizationSelectionRequired: true` 和该账号可访问的组织列表，且**不会**创建会话或下发 Cookie。客户端让用户选择组织后，使用相同凭据再次提交并附带 `organizationId`；服务端重新验证凭据、MFA 和成员关系，再把新会话绑定到该组织。单组织账号仍可一次提交完成登录。
 
 **登录限流**（`src/app/api/v1/auth/login/route.ts`）：只对**失败**计数。
 两个桶：同 IP + 同邮箱 8 次 / 5 分钟、同 IP 30 次 / 5 分钟。成功登录会清零账号桶，
@@ -137,7 +139,8 @@ curl -s "http://127.0.0.1:3100/api/v1/admin/licenses?limit=20&cursor=c1.…" -b 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/admin/dashboard` | KPI、状态分布、14 天验证趋势、30 天内到期、最近审计 |
-| GET | `/admin/lookups` | 产品 / 客户 / 套餐 / 功能下拉数据 |
+| GET | `/admin/lookups` | 按当前权限返回产品、首批客户、套餐和功能下拉数据；支持 `customerId` 保留当前选择 |
+| GET | `/admin/lookups/customers` | `customer:read` / `customer:write` / `license:read` / `license:issue`；按 `q` 搜索租户内客户（最多 50 条） |
 
 `GET /admin/dashboard` 的 `data.kpis` 字段示例
 
@@ -181,7 +184,7 @@ curl -s "http://127.0.0.1:3100/api/v1/admin/licenses?limit=20&cursor=c1.…" -b 
 | POST | `/admin/licenses` | `license:issue` | 签发，返回明文授权码（仅此一次） |
 | GET/PATCH | `/admin/licenses/[id]` | `license:read` / `license:issue` | 详情 / 修改备注等 |
 | POST | `/admin/licenses/[id]/[action]` | 见下 | `suspend` `resume` `revoke` `cancel` `renew` `rekey` `reset-activation-count` `publish` |
-| GET | `/admin/licenses/[id]/activations` | `activation:read` | 设备列表 + 配额 |
+| GET | `/admin/licenses/[id]/activations` | `activation:read` | 分页设备列表 + 配额 |
 | PUT | `/admin/licenses/[id]/features` | `license:issue` | 更新授权的功能覆盖 |
 | GET | `/admin/licenses/batch` | `license:read` | 批量发码所需的产品、客户和套餐 |
 | POST | `/admin/licenses/batch` | `license:issue` | 批量签发，单次 ≤ 50 |

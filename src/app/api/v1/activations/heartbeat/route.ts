@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { withPublic, bearerToken } from "@/lib/http/public-api";
-import { ApiError, okResponse } from "@/lib/http/api";
+import { ApiError, okResponse, PUBLIC_REQUEST_BODY_LIMIT_BYTES, readRequestText } from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
 import {
   assertActivationTokenBinding,
@@ -31,7 +31,7 @@ const schema = z.object({
  * 两者都返回同一套响应字段，老客户端读 `token_expires_at` / `license` 仍然可用。
  */
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  const rawBody = await readRequestText(req, PUBLIC_REQUEST_BODY_LIMIT_BYTES);
   return withPublic(req, async ({ client, requestId }) => {
     let body: z.infer<typeof schema> = {};
     if (rawBody.trim().length > 0) {

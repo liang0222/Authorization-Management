@@ -14,6 +14,13 @@ test.describe("登录与访问控制", () => {
     await expect(page.getByRole("heading", { name: "登录授权管理后台" })).toBeVisible();
   });
 
+  test("未登录回跳保留客户、套餐与签发动作参数", async ({ page }) => {
+    const destination = "/app/licenses?customerId=customer&planId=plan&action=issue";
+    await page.goto(destination);
+    await expect(page).toHaveURL(/\/login\?next=/);
+    expect(new URL(page.url()).searchParams.get("next")).toBe(destination);
+  });
+
   test("错误密码给出统一提示，不泄露账号是否存在", async ({ page }) => {
     await page.goto("/login");
     await page.getByLabel("邮箱").fill("owner@example.invalid");

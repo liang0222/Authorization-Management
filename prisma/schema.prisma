@@ -124,6 +124,7 @@ model api_request_logs {
 
   @@index([organization_id, response_status, created_at(sort: Desc)], map: "idx_api_logs_org_status_time")
   @@index([product_id, created_at(sort: Desc)], map: "idx_api_logs_product_time")
+  @@index([created_at(sort: Asc)], map: "idx_api_logs_created")
 }
 
 model audit_logs {
@@ -143,6 +144,7 @@ model audit_logs {
 
   @@index([organization_id, created_at(sort: Desc)], map: "idx_audit_org_time")
   @@index([resource_type, resource_id, created_at(sort: Desc)], map: "idx_audit_resource")
+  @@index([created_at(sort: Asc)], map: "idx_audit_created")
 }
 
 model backup_job_targets {

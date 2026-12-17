@@ -27,6 +27,17 @@ export interface DataColumn<T> {
   width?: string;
 }
 
+const ROW_CLICK_IGNORED_TARGETS =
+  'a, button, input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="radio"], [role="combobox"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [contenteditable]:not([contenteditable="false"]), [data-row-click-ignore]';
+
+/** Ignore controls and portal content so row navigation never steals their clicks. */
+export function shouldHandleRowClick(event: React.MouseEvent<HTMLTableRowElement>): boolean {
+  if (event.defaultPrevented || !(event.target instanceof Element)) return false;
+  if (!event.currentTarget.contains(event.target)) return false;
+  const control = event.target.closest(ROW_CLICK_IGNORED_TARGETS);
+  return control === null || control === event.currentTarget || !event.currentTarget.contains(control);
+}
+
 export interface DataTableProps<T> {
   columns: DataColumn<T>[];
   rows: T[] | null;
@@ -169,7 +180,9 @@ export function DataTable<T>({
                   onRowClick && "cursor-pointer",
                   isSelected && "bg-primary/[0.04]",
                 )}
-                onClick={() => onRowClick?.(row)}
+                onClick={(event) => {
+                  if (onRowClick && shouldHandleRowClick(event)) onRowClick(row);
+                }}
                 tabIndex={onRowClick ? 0 : undefined}
                 onKeyDown={(event) => {
                   if (event.target === event.currentTarget && onRowClick && (event.key === "Enter" || event.key === " ")) {

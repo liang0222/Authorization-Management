@@ -20,6 +20,7 @@ import {
   licenseKeyLast4,
   licenseKeyPrefix,
 } from "@/lib/domain/license-key";
+import { planFeatureValues } from "@/lib/domain/plan-feature-values";
 
 export interface ActorContext {
   organizationId: string;
@@ -95,12 +96,7 @@ export async function computeFeatureSnapshot(
   for (const feature of productFeatures) {
     snapshot[feature.code] = feature.default_value;
   }
-  if (plan?.default_features && typeof plan.default_features === "object") {
-    Object.assign(snapshot, plan.default_features as Record<string, unknown>);
-  }
-  for (const row of planFeatures) {
-    snapshot[row.feature_code] = row.feature_value;
-  }
+  Object.assign(snapshot, planFeatureValues(plan?.default_features, planFeatures));
   Object.assign(snapshot, overrides ?? {});
   return snapshot;
 }

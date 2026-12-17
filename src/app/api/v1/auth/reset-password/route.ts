@@ -29,22 +29,28 @@ export async function POST(req: NextRequest) {
     }
 
     const passwordHash = await hashPassword(body.password);
-    await prisma.$transaction([
-      prisma.users.update({ where: { id: record.user_id }, data: { password_hash: passwordHash } }),
-      prisma.password_reset_tokens.update({
-        where: { id: record.id },
-        data: { used_at: new Date() },
-      }),
-      // 密码变更后强制所有旧会话下线
-      prisma.admin_sessions.updateMany({
+    await prisma.$transaction(async (tx) => {
+      // 同一用户的不同重置令牌也必须串行消费，避免改密与失效其他令牌互相竞态。
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${record.user_id}::uuid FOR UPDATE`;
+      const now = new Date();
+      const claimed = await tx.password_reset_tokens.updateMany({
+        where: { id: record.id, user_id: record.user_id, used_at: null, expires_at: { gt: now } },
+        data: { used_at: now },
+      });
+      if (claimed.count !== 1) {
+        throw new ApiError(400, "INVALID_REQUEST", "重置链接无效或已过期，请重新申请");
+      }
+      await tx.users.update({ where: { id: record.user_id }, data: { password_hash: passwordHash } });
+      // 密码变更与令牌消费、旧会话吊销必须一起提交或一起回滚。
+      await tx.admin_sessions.updateMany({
         where: { user_id: record.user_id, revoked_at: null },
-        data: { revoked_at: new Date() },
-      }),
-      prisma.password_reset_tokens.updateMany({
+        data: { revoked_at: now },
+      });
+      await tx.password_reset_tokens.updateMany({
         where: { user_id: record.user_id, used_at: null },
-        data: { used_at: new Date() },
-      }),
-    ]);
+        data: { used_at: now },
+      });
+    });
 
     return okResponse({ reset: true }, meta.requestId);
   } catch (error) {

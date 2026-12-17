@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
     // scope 只能收窄：请求了凭证没有的 scope 就直接拒，不要静默降级。
     const available = credential.scopes;
     const requested = parseScopes(body.scope);
-    if (requested.length > 0 && available.length > 0) {
+    if (requested.length > 0) {
       const illegal = requested.filter((item) => !available.includes(item));
       if (illegal.length > 0) {
         throw new ApiError(400, "INVALID_SCOPE", `凭证未被授予这些 scope：${illegal.join("、")}`, {

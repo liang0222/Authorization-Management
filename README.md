@@ -76,7 +76,7 @@ npx playwright test --list
 
 集成和端到端用例都会写入数据。为每套测试准备可清空的数据库和独立目录，按第 1.2 节初始化，并让对应的服务进程使用同一组设置。下面的本地示例让两个测试套件分别使用 3000 和 3001 端口。
 
-- 集成测试连接 3000 端口上已启动的测试实例。运行 `TEST_BASE_URL=http://127.0.0.1:3000 npx vitest run -c vitest.integration.config.ts`。
+- 集成测试连接 3000 端口上已启动的测试实例。运行 `TEST_BASE_URL=http://127.0.0.1:3000 npx vitest run -c vitest.integration.config.mjs`。
 - Playwright 首次使用前运行 `npx playwright install chromium`。本地可在 3001 启动专用开发实例，另开终端运行 `E2E_BASE_URL=http://127.0.0.1:3001 npm run e2e`。测试配置默认尝试复用 3001 端口的服务，端口空闲时启动 `next start -p 3001`，此时需先构建并配置独立沙箱环境。[Playwright 配置](playwright.config.ts)
 - 备份用例会创建本次专用的本地存储目标和策略，结束后删除两项配置。恢复演练默认在 `BACKUP_PG_CONTAINER` 指定的 PostgreSQL 容器里执行，默认容器名为 `licensing-pg`。演练会新建临时库，实际恢复后核对表数、授权行数和关键列，最后清理临时库。[备份用例](tests/e2e/05-backups.spec.ts)
 

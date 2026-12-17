@@ -1,21 +1,26 @@
 /**
- * 后台任务（Webhook 投递器、备份调度器）的启动闸门。
+ * 后台任务（日志清理、Webhook 投递器、备份调度器）的启动闸门。
  *
  * **阶段 3 起不再看安装器状态**：判定只看「数据库是否就绪」——连得上库，
- * 且这两条循环要用的表已经建好。安装器已拆到 `packages/universal-installer/`，
+ * 且后台循环要用的表已经建好。安装器已拆到 `packages/universal-installer/`，
  * 授权系统的启动不再依赖它是否装过（此前依赖 `installed.lock`，那个文件由安装器写，
  * 拆包后可能永远不存在，后台任务就再也起不来）。
  *
- * 为什么仍然要查表：全新实例在迁移跑完之前，这两条循环一启动就会查
- * `webhook_deliveries` / `backup_policies`，那时表还没建，于是每 5 秒往日志里刷一条
+ * 为什么仍然要查表：全新实例在迁移跑完之前，循环一启动就会查业务表，那时表还没建，于是每 5 秒往日志里刷一条
  * `TableDoesNotExist`——日志被这种预期内的报错淹掉之后，真出问题时反而看不见。
  * 现在闸门只看库：`prisma migrate deploy` 跑完、表在了，重启即自动拉起。
  *
  * `DISABLE_*_WORKER=true` 仍然优先，用于测试与手工排查。
  */
 
-/** 两条后台循环各自要用的表；缺一个就不启动，避免日志刷屏。 */
-const REQUIRED_TABLES = ["webhook_deliveries", "backup_policies"] as const;
+/** 后台循环各自要用的表；缺一个就不启动，避免日志刷屏。 */
+const REQUIRED_TABLES = [
+  "webhook_deliveries",
+  "backup_policies",
+  "organizations",
+  "api_request_logs",
+  "audit_logs",
+] as const;
 
 export interface WorkerGateResult {
   /** 是否允许启动后台任务。 */
@@ -42,14 +47,20 @@ function scrub(message: string): string {
 export async function databaseReadiness(): Promise<WorkerGateResult> {
   try {
     const { prisma } = await import("@/lib/db");
-    const rows = await prisma.$queryRaw<Array<{ webhook: string | null; backup: string | null }>>`
-      SELECT to_regclass('public.webhook_deliveries')::text AS webhook,
-             to_regclass('public.backup_policies')::text AS backup
+    const rows = await prisma.$queryRaw<Array<Record<string, boolean>>>`
+      SELECT to_regclass(format('%I.%I', current_schema(), 'webhook_deliveries')) IS NOT NULL AS webhook_deliveries,
+             to_regclass(format('%I.%I', current_schema(), 'backup_policies')) IS NOT NULL AS backup_policies,
+             to_regclass(format('%I.%I', current_schema(), 'organizations')) IS NOT NULL AS organizations,
+             to_regclass(format('%I.%I', current_schema(), 'api_request_logs')) IS NOT NULL AS api_request_logs,
+             to_regclass(format('%I.%I', current_schema(), 'audit_logs')) IS NOT NULL AS audit_logs
     `;
     const row = rows[0];
     const present: Record<string, boolean> = {
-      webhook_deliveries: Boolean(row?.webhook),
-      backup_policies: Boolean(row?.backup),
+      webhook_deliveries: Boolean(row?.webhook_deliveries),
+      backup_policies: Boolean(row?.backup_policies),
+      organizations: Boolean(row?.organizations),
+      api_request_logs: Boolean(row?.api_request_logs),
+      audit_logs: Boolean(row?.audit_logs),
     };
     const missing = REQUIRED_TABLES.filter((name) => !present[name]);
     if (missing.length > 0) {
@@ -81,6 +92,11 @@ export function once(name: string): boolean {
 
 /** 拉起后台任务。幂等：重复调用只会启动一次。 */
 export async function startBackgroundWorkers(): Promise<void> {
+  if (once("log-retention-cleanup")) {
+    const { startLogRetentionCleanup } = await import("@/lib/services/log-retention");
+    startLogRetentionCleanup();
+  }
+
   if (once("idempotency-cleanup")) {
     const { startIdempotencyCleanup } = await import("@/lib/services/idempotency-cleanup");
     startIdempotencyCleanup();

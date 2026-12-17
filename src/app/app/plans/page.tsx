@@ -214,7 +214,7 @@ function PlansPageInner() {
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem asChild>
-                <Link href={`/app/licenses?productId=${row.product.id}&planId=${row.id}&issue=1`}>
+                <Link href={`/app/licenses?productId=${row.product.id}&planId=${row.id}&action=issue`}>
                   <Plus className="size-3.5" /> 用这个套餐签发
                 </Link>
               </DropdownMenuItem>

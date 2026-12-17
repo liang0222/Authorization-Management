@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { ZodError, type ZodType } from "zod";
 import { decodeCursor, encodeCursor } from "@/lib/domain/cursor";
+import { clientIp } from "@/lib/http/client-ip";
 
 /** 统一成功响应（规格 4.2）。 */
 export interface ApiEnvelope<T> {
@@ -55,6 +56,7 @@ export class ApiError extends Error {
  */
 export const ERROR_STATUS = {
   INVALID_REQUEST: 400,
+  PAYLOAD_TOO_LARGE: 413,
   CLIENT_AUTH_FAILED: 401,
   MFA_REQUIRED: 401,
   CSRF_FAILED: 403,
@@ -110,11 +112,9 @@ export interface RequestMeta {
 }
 
 export function requestMeta(req: NextRequest): RequestMeta {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const ip = forwarded?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || null;
   return {
     requestId: req.headers.get("x-request-id") || `req_${randomUUID().replace(/-/g, "")}`,
-    ip,
+    ip: clientIp(req.headers),
     userAgent: req.headers.get("user-agent"),
     method: req.method,
   };
@@ -186,11 +186,69 @@ export function toErrorResponse(error: unknown, requestId: string): Response {
 }
 
 /** 解析并校验 JSON 请求体。 */
-export async function readJson<T>(req: NextRequest, schema: ZodType<T>): Promise<T> {
+export const DEFAULT_REQUEST_BODY_LIMIT_BYTES = 1024 * 1024;
+export const PUBLIC_REQUEST_BODY_LIMIT_BYTES = 64 * 1024;
+
+/** Read a request body with a hard byte limit, including chunked requests without Content-Length. */
+export async function readRequestText(
+  req: NextRequest,
+  maxBytes = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+): Promise<string> {
+  const contentLength = req.headers.get("content-length");
+  if (contentLength !== null) {
+    if (!/^\d+$/.test(contentLength)) {
+      throw new ApiError(400, "INVALID_REQUEST", "Content-Length 无效");
+    }
+    if (Number(contentLength) > maxBytes) {
+      throw new ApiError(413, "PAYLOAD_TOO_LARGE", "请求体超过允许大小");
+    }
+  }
+
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > maxBytes - totalBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ApiError(413, "PAYLOAD_TOO_LARGE", "请求体超过允许大小");
+      }
+      chunks.push(value);
+      totalBytes += value.byteLength;
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(400, "INVALID_REQUEST", "请求体无法读取");
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new ApiError(400, "INVALID_REQUEST", "请求体必须是 UTF-8 编码");
+  }
+}
+
+export async function readJson<T>(
+  req: NextRequest,
+  schema: ZodType<T>,
+  maxBytes = DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+): Promise<T> {
   let raw: unknown;
   try {
-    raw = await req.json();
-  } catch {
+    raw = JSON.parse(await readRequestText(req, maxBytes));
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(400, "INVALID_REQUEST", "请求体必须是合法 JSON");
   }
   return schema.parse(raw);

@@ -8,6 +8,7 @@
  *   这两种在 PG 里是 28P01 与 3D000，必须能区分开）。
  */
 import { Client } from "pg";
+import { isIP } from "node:net";
 import type {
   DatabaseInspection,
   DatabaseTestResult,
@@ -24,13 +25,247 @@ export interface ParsedDatabaseUrl {
   password: string;
   searchPath?: string;
   raw: string;
+  /** Connection URL with Prisma-only query parameters removed. */
+  driverUrl: string;
 }
+
+const PRISMA_ONLY_QUERY_PARAMS = new Set([
+  "schema",
+  "connection_limit",
+  "pool_timeout",
+  "pgbouncer",
+  "statement_cache_size",
+]);
+
+const UNSUPPORTED_CROSS_DRIVER_QUERY_PARAMS = new Set([
+  "hostaddr",
+  "service",
+  "servicefile",
+  "target_session_attrs",
+  "load_balance_hosts",
+  "gssencmode",
+  "channel_binding",
+  "passfile",
+  "requirepeer",
+  "connect_timeout",
+]);
+
+const SHARED_CONNECTION_QUERY_PARAMS = new Set(["host", "port", "user", "password", "application_name", "client_encoding", "options"]);
+
+const SUPPORTED_TLS_QUERY_PARAMS = new Set([
+  "ssl",
+  "sslmode",
+  "sslcert",
+  "sslkey",
+  "sslrootcert",
+  "sslnegotiation",
+  "uselibpqcompat",
+]);
 
 export class DatabaseUrlError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "DatabaseUrlError";
   }
+}
+
+/** Normalize hostnames while keeping IPv6 literals unbracketed for pg options. */
+function normalizeHost(value: string): string | null {
+  const host = value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+  if (!host || /[\s,/?#@]/.test(host)) return null;
+
+  const probe = new URL("postgresql://localhost");
+  const ipv6 = isIP(host) === 6;
+  probe.hostname = ipv6 ? `[${host}]` : host;
+  const normalized = probe.hostname.replace(/^\[(.*)\]$/, "$1");
+  if (!normalized || (normalized === "localhost" && host.toLowerCase() !== "localhost")) return null;
+  if (host.includes(":") && !ipv6) return null;
+  return normalized;
+}
+
+function setUrlHostname(url: URL, host: string): void {
+  url.hostname = isIP(host) === 6 ? `[${host}]` : host;
+}
+
+/** Remove Prisma pool/schema options while preserving PostgreSQL TLS parameters. */
+export function sanitizePostgresConnectionString(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new DatabaseUrlError("数据库连接串格式不合法，应形如 postgresql://用户:密码@主机:端口/库名");
+  }
+
+  const seenParameters = new Set<string>();
+  for (const key of url.searchParams.keys()) {
+    const normalized = key.toLowerCase();
+    if (seenParameters.has(normalized)) {
+      throw new DatabaseUrlError(`连接串参数 ${key} 重复，无法保证不同 PostgreSQL 驱动连接到同一目标`);
+    }
+    seenParameters.add(normalized);
+    if (key !== normalized) {
+      throw new DatabaseUrlError(`连接参数 ${key} 必须使用小写名称 ${normalized}`);
+    }
+    if (normalized.startsWith("ssl") && !SUPPORTED_TLS_QUERY_PARAMS.has(normalized)) {
+      throw new DatabaseUrlError(`当前 PostgreSQL 驱动不支持 TLS 参数 ${key}`);
+    }
+    if (UNSUPPORTED_CROSS_DRIVER_QUERY_PARAMS.has(normalized)) {
+      throw new DatabaseUrlError(`当前安装器不支持连接参数 ${key}，无法保证 Node pg 与 pg_dump 使用相同连接语义`);
+    }
+    if (
+      !PRISMA_ONLY_QUERY_PARAMS.has(normalized) &&
+      !SUPPORTED_TLS_QUERY_PARAMS.has(normalized) &&
+      normalized !== "uselibpqcompat" &&
+      !SHARED_CONNECTION_QUERY_PARAMS.has(normalized)
+    ) {
+      throw new DatabaseUrlError(`当前安装器不支持连接参数 ${key}，无法保证 Node pg 与 pg_dump 使用相同连接语义`);
+    }
+  }
+  const ssl = url.searchParams.get("ssl")?.toLowerCase();
+  if (ssl !== undefined) {
+    if (!["true", "1", "false", "0"].includes(ssl)) {
+      throw new DatabaseUrlError("ssl 参数只支持 true、false、1 或 0");
+    }
+    // pg-connection-string converts `0` to boolean false but leaves `false` as a
+    // truthy string. Canonicalize it so Client and pg_dump agree to disable TLS.
+    url.searchParams.set("ssl", ssl === "false" ? "0" : ssl);
+  }
+  const sslMode = url.searchParams.get("sslmode")?.toLowerCase();
+  if (sslMode !== undefined) {
+    if (!["disable", "allow", "prefer", "require", "verify-ca", "verify-full", "no-verify"].includes(sslMode)) {
+      throw new DatabaseUrlError("sslmode 值不受当前 PostgreSQL 驱动支持");
+    }
+    url.searchParams.set("sslmode", sslMode);
+  }
+  const sslNegotiation = url.searchParams.get("sslnegotiation")?.toLowerCase();
+  if (sslNegotiation !== undefined) {
+    if (!["postgres", "direct"].includes(sslNegotiation)) {
+      throw new DatabaseUrlError("sslnegotiation 只支持 postgres 或 direct");
+    }
+    url.searchParams.set("sslnegotiation", sslNegotiation);
+  }
+  const libpqCompat = url.searchParams.get("uselibpqcompat")?.toLowerCase();
+  if (libpqCompat !== undefined) {
+    if (!["true", "false"].includes(libpqCompat)) {
+      throw new DatabaseUrlError("uselibpqcompat 只支持 true 或 false");
+    }
+    url.searchParams.set("uselibpqcompat", libpqCompat);
+  }
+
+  for (const key of [...url.searchParams.keys()]) {
+    const normalized = key.toLowerCase();
+    if (PRISMA_ONLY_QUERY_PARAMS.has(normalized)) {
+      url.searchParams.delete(key);
+      continue;
+    }
+  }
+  return url.toString();
+}
+
+/** Build a password-free pg_dump URL and expose decoded credentials for a temporary pgpass file. */
+export function preparePgDumpConnection(raw: string): {
+  connectionString: string;
+  schema: string;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+} {
+  const parsed = parseDatabaseUrl(raw);
+  const url = new URL(parsed.driverUrl);
+  const sslMode = url.searchParams.get("sslmode");
+  const libpqCompat = url.searchParams.get("uselibpqcompat") === "true";
+  const urlSslNegotiation = url.searchParams.get("sslnegotiation");
+  let sslNegotiation = urlSslNegotiation;
+  if (!sslNegotiation && process.env.PGSSLNEGOTIATION) {
+    sslNegotiation = process.env.PGSSLNEGOTIATION;
+    if (!["postgres", "direct"].includes(sslNegotiation)) {
+      throw new DatabaseUrlError("PGSSLNEGOTIATION 只支持 postgres 或 direct");
+    }
+    url.searchParams.set("sslnegotiation", sslNegotiation);
+  }
+  const hasTlsFiles =
+    url.searchParams.has("sslcert") || url.searchParams.has("sslkey") || url.searchParams.has("sslrootcert");
+  const ssl = url.searchParams.get("ssl");
+  const sslEnabled = ssl === "true" || ssl === "1";
+  const sslDisabled = ssl === "false" || ssl === "0";
+  const directNegotiationFromUrl = urlSslNegotiation === "direct";
+  const pgSslMode = process.env.PGSSLMODE;
+  const nodeTlsEnabled = (() => {
+    if (sslMode !== null) return sslMode !== "disable";
+    if (ssl !== null) return sslEnabled;
+    if (hasTlsFiles || directNegotiationFromUrl) return true;
+    return ["no-verify", "prefer", "require", "verify-ca", "verify-full"].includes(pgSslMode ?? "");
+  })();
+  if (sslNegotiation === "direct" && !nodeTlsEnabled && !directNegotiationFromUrl) {
+    throw new DatabaseUrlError("PGSSLNEGOTIATION=direct 需要连接串或 PGSSLMODE 显式启用 TLS");
+  }
+  const noVerifyByEnvironment =
+    !sslMode && ssl === null && !hasTlsFiles && !directNegotiationFromUrl && pgSslMode === "no-verify";
+  if (
+    noVerifyByEnvironment ||
+    (sslMode === "no-verify" && !libpqCompat) ||
+    (libpqCompat && sslMode === "prefer") ||
+    (libpqCompat && sslMode === "require" && !url.searchParams.has("sslrootcert"))
+  ) {
+    throw new DatabaseUrlError("当前 pg_dump 无法保证未验证 TLS 与 Node pg 的证书策略一致，已拒绝生成数据库备份");
+  }
+  if (libpqCompat && sslMode === "verify-ca" && !url.searchParams.has("sslrootcert")) {
+    throw new DatabaseUrlError("sslmode=verify-ca&uselibpqcompat=true 需要在连接串中提供 sslrootcert");
+  }
+  if (sslMode === "no-verify" && libpqCompat) {
+    // The compatibility parser does not implement no-verify, so it keeps Node's
+    // default certificate verification.
+    url.searchParams.set("sslmode", "verify-full");
+  } else if (sslMode === "allow") {
+    // pg-connection-string does not implement libpq's allow fallback; it always
+    // creates a TLS options object, so keep pg_dump on verified TLS.
+    url.searchParams.set("sslmode", "verify-full");
+  } else if (sslMode === "prefer" && libpqCompat) {
+    // Node's compatibility mode disables certificate checks for `prefer` but does
+    // not implement libpq's plaintext fallback. `require` matches its TLS-only path.
+    url.searchParams.set("sslmode", "require");
+  } else if (!sslMode && (hasTlsFiles || sslEnabled || sslNegotiation === "direct")) {
+    // pg-connection-string replaces the boolean with a TLS options object when
+    // certificate paths are present, so Node default certificate validation applies
+    // even if ssl=false was also supplied. Bare ssl=true and URL direct negotiation
+    // also use Node TLS defaults, which verify the certificate and hostname.
+    url.searchParams.set("sslmode", "verify-full");
+  } else if (!sslMode && sslDisabled) {
+    url.searchParams.set("sslmode", "disable");
+  } else if (!sslMode && ["prefer", "require", "verify-ca", "verify-full"].includes(pgSslMode ?? "")) {
+    // node-postgres maps these PGSSLMODE values to `ssl: true`, whose TLS defaults
+    // verify the certificate and hostname. Freeze that effective mode into the URI
+    // so libpq does not apply its weaker `require` semantics from the environment.
+    url.searchParams.set("sslmode", "verify-full");
+  } else if (!sslMode) {
+    // Node-postgres defaults to SSL off; libpq's default is `prefer`, so pin it.
+    url.searchParams.set("sslmode", "disable");
+  } else if (!libpqCompat && sslMode && ["prefer", "require", "verify-ca"].includes(sslMode)) {
+    // node-postgres currently treats these modes as verify-full unless libpq
+    // compatibility is enabled; keep pg_dump at the same verification strength.
+    url.searchParams.set("sslmode", "verify-full");
+  }
+  if (sslNegotiation === "direct" && (sslDisabled || url.searchParams.get("sslmode") === "disable")) {
+    throw new DatabaseUrlError("sslnegotiation=direct 需要启用 TLS");
+  }
+  url.searchParams.delete("ssl");
+  // This is a node-postgres parser switch, not a libpq connection parameter.
+  url.searchParams.delete("uselibpqcompat");
+  url.username = parsed.username;
+  url.password = "";
+  url.searchParams.delete("user");
+  url.searchParams.delete("password");
+  return {
+    connectionString: url.toString(),
+    schema: parsed.searchPath ?? "public",
+    host: parsed.host,
+    port: parsed.port,
+    database: parsed.database,
+    username: parsed.username,
+    password: parsed.password,
+  };
 }
 
 export function parseDatabaseUrl(raw: string): ParsedDatabaseUrl {
@@ -49,17 +284,53 @@ export function parseDatabaseUrl(raw: string): ParsedDatabaseUrl {
     throw new DatabaseUrlError(`不支持的数据库类型 ${scheme}，当前适配器只支持 postgresql`);
   }
 
-  const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  let database: string;
+  try {
+    database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  } catch {
+    throw new DatabaseUrlError("连接串中的库名编码不合法");
+  }
   if (!database) throw new DatabaseUrlError("连接串里没有库名");
 
-  const host = url.hostname || "127.0.0.1";
-  const port = url.port ? Number(url.port) : 5432;
+  const sanitizedUrl = new URL(sanitizePostgresConnectionString(trimmed));
+  const hostCandidate = url.searchParams.get("host") || url.hostname || "127.0.0.1";
+  if (hostCandidate.startsWith("/")) {
+    throw new DatabaseUrlError("当前安装器不支持 PostgreSQL Unix domain socket，请使用 TCP 主机名或 IP 地址");
+  }
+  const canonicalHost = normalizeHost(hostCandidate);
+  if (!canonicalHost) {
+    throw new DatabaseUrlError("连接串中的数据库主机名不合法");
+  }
+  const portText = url.searchParams.has("port") ? url.searchParams.get("port") ?? "" : url.port || "5432";
+  const port = Number(portText);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new DatabaseUrlError(`端口不合法：${url.port}`);
+    throw new DatabaseUrlError(`端口不合法：${portText}`);
   }
 
-  const username = decodeURIComponent(url.username);
+  let authorityUsername: string;
+  let authorityPassword: string;
+  try {
+    authorityUsername = decodeURIComponent(url.username);
+    authorityPassword = decodeURIComponent(url.password);
+  } catch {
+    throw new DatabaseUrlError("连接串中的用户名或密码编码不合法");
+  }
+  const username = url.searchParams.get("user") || authorityUsername;
   if (!username) throw new DatabaseUrlError("连接串里没有用户名");
+  const password = url.searchParams.get("password") || authorityPassword;
+
+  // Canonicalize connection target and credentials so query-string overrides cannot
+  // make diagnostics/pgpass describe a different server than node-postgres connects to.
+  sanitizedUrl.searchParams.delete("host");
+  sanitizedUrl.searchParams.delete("port");
+  sanitizedUrl.searchParams.delete("user");
+  sanitizedUrl.searchParams.delete("password");
+  sanitizedUrl.username = username;
+  sanitizedUrl.password = password;
+  setUrlHostname(sanitizedUrl, canonicalHost);
+  sanitizedUrl.port = String(port);
+  const host = canonicalHost;
+  if (!host || !sanitizedUrl.port) throw new DatabaseUrlError("数据库主机名或端口不合法");
 
   return {
     scheme,
@@ -67,9 +338,10 @@ export function parseDatabaseUrl(raw: string): ParsedDatabaseUrl {
     port,
     database,
     username,
-    password: decodeURIComponent(url.password),
-    searchPath: url.searchParams.get("schema") ?? undefined,
+    password,
+    searchPath: url.searchParams.get("schema") || undefined,
     raw: trimmed,
+    driverUrl: sanitizedUrl.toString(),
   };
 }
 
@@ -122,8 +394,49 @@ export function mapError(error: unknown): { code?: string; message: string; hint
   }
 }
 
+function destroyClientSocket(client: Client): void {
+  try {
+    client.connection.stream.destroy();
+  } catch {
+    // Client may have failed before creating its socket.
+  }
+}
+
+/** Enforce a wall-clock deadline, including DNS and TLS negotiation. */
+export async function connectClient(client: Client, timeoutMs = 12_000): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error("数据库连接总超时"), { code: "ETIMEDOUT" }));
+      destroyClientSocket(client);
+    }, timeoutMs);
+  });
+  try {
+    await Promise.race([client.connect().then(() => undefined), deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Close gracefully, then force-close a stuck socket within a bounded time. */
+export async function closeClient(client: Client, timeoutMs = 1000): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const ended = client.end().then(() => true, () => true);
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  const closed = await Promise.race([ended, deadline]);
+  if (timer) clearTimeout(timer);
+  if (!closed) {
+    destroyClientSocket(client);
+    await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 100))]);
+  }
+}
+
 function buildClient(parsed: ParsedDatabaseUrl): Client {
   return new Client({
+    // pg parses sslmode, sslcert/sslkey/sslrootcert, and sslnegotiation from this URL.
+    connectionString: parsed.driverUrl,
     host: parsed.host,
     port: parsed.port,
     database: parsed.database,
@@ -134,8 +447,14 @@ function buildClient(parsed: ParsedDatabaseUrl): Client {
     statement_timeout: 15000,
     query_timeout: 15000,
     application_name: "universal-installer",
-    ...(parsed.searchPath ? { options: `-c search_path=${parsed.searchPath}` } : {}),
   });
+}
+
+async function connectDatabaseClient(client: Client, parsed: ParsedDatabaseUrl, timeoutMs?: number): Promise<void> {
+  await connectClient(client, timeoutMs);
+  const schema = parsed.searchPath || "public";
+  const quotedSearchPath = '"' + schema.replace(/"/g, '""') + '"';
+  await client.query("select set_config('search_path', $1, false)", [quotedSearchPath]);
 }
 
 /**
@@ -159,9 +478,24 @@ export function buildDatabaseUrl(input: InstallerConfigInput): string {
   if (!host || !database || !username) {
     return "";
   }
-  return `postgresql://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(
-    database,
-  )}?schema=${encodeURIComponent(schema)}`;
+  const portNumber = Number(port);
+  if (!/^\d+$/.test(port) || !Number.isInteger(portNumber) || portNumber <= 0 || portNumber > 65535) return "";
+  const normalizedHost = normalizeHost(host);
+  if (!normalizedHost) return "";
+  let url: URL;
+  try {
+    url = new URL("postgresql://localhost");
+    url.username = username;
+    url.password = password;
+    setUrlHostname(url, normalizedHost);
+    url.port = port;
+    url.pathname = "/" + database;
+    url.searchParams.set("schema", schema);
+  } catch {
+    return "";
+  }
+  if (!url.hostname || Number(url.port) !== portNumber) return "";
+  return url.toString();
 }
 
 export interface TestOptions {
@@ -199,18 +533,10 @@ export async function testDatabaseConnection(
 
   const target = describeTarget(parsed);
   const started = Date.now();
-  const client = buildClient(parsed);
-  // 兜底：pg 的 connectionTimeoutMillis 在 DNS 阶段不一定生效，外面再套一层。
-  const timeout = options.timeoutMs ?? 12000;
-  let timer: NodeJS.Timeout | undefined;
-
+  let client: Client | undefined;
   try {
-    await Promise.race([
-      client.connect(),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error("连接超时"), { code: "ETIMEDOUT" })), timeout);
-      }),
-    ]);
+    client = buildClient(parsed);
+    await connectDatabaseClient(client, parsed, options.timeoutMs ?? 12000);
     const { rows } = await client.query<{ version: string; current_database: string; current_user: string }>(
       "select version() as version, current_database() as current_database, current_user as current_user",
     );
@@ -230,8 +556,7 @@ export async function testDatabaseConnection(
       hint: mapped.hint,
     };
   } finally {
-    if (timer) clearTimeout(timer);
-    await client.end().catch(() => undefined);
+    if (client) await closeClient(client);
   }
 }
 
@@ -263,12 +588,14 @@ export async function inspectDatabase(
     return { ...empty, warnings: [(error as Error).message] };
   }
 
-  const client = buildClient(parsed);
+  let client: Client | undefined;
   try {
-    await client.connect();
+    client = buildClient(parsed);
+    await connectDatabaseClient(client, parsed);
 
     const tables = await client.query<{ count: string }>(
-      "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
+      "select count(*)::text as count from information_schema.tables where table_schema = $1 and table_type = 'BASE TABLE'",
+      [parsed.searchPath || "public"],
     );
     const tableCount = Number(tables.rows[0]?.count ?? 0);
 
@@ -287,7 +614,8 @@ export async function inspectDatabase(
     let hasPrisma = false;
     if (tableCount > 0) {
       const prisma = await client.query<{ count: string }>(
-        "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_name = '_prisma_migrations'",
+        "select count(*)::text as count from information_schema.tables where table_schema = $1 and table_name = '_prisma_migrations'",
+        [parsed.searchPath || "public"],
       );
       hasPrisma = Number(prisma.rows[0]?.count ?? 0) > 0;
       if (hasPrisma) {
@@ -301,7 +629,8 @@ export async function inspectDatabase(
     // 业务数据判定：本项目用 organizations / users 是否存在行。
     let hasBusinessData = false;
     const hasOrgs = await client.query<{ count: string }>(
-      "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_name = 'organizations'",
+      "select count(*)::text as count from information_schema.tables where table_schema = $1 and table_name = 'organizations'",
+      [parsed.searchPath || "public"],
     );
     if (Number(hasOrgs.rows[0]?.count ?? 0) > 0) {
       hasBusinessData = await hasOrganizations(client);
@@ -345,22 +674,23 @@ export async function inspectDatabase(
     const mapped = mapError(error);
     return { ...empty, warnings: [mapped.message, ...(mapped.hint ? [mapped.hint] : [])] };
   } finally {
-    await client.end().catch(() => undefined);
+    if (client) await closeClient(client);
   }
 }
 
-/** 供适配器复用：用给定连接串开一个短连接执行一条只读查询。 */
+/** 供适配器复用：用给定连接串开一个短连接，并按目标 schema 设置 search_path。 */
 export async function withClient<T>(
   databaseUrl: string,
   fn: (client: Client) => Promise<T>,
 ): Promise<T> {
   const parsed = parseDatabaseUrl(databaseUrl);
-  const client = buildClient(parsed);
+  let client: Client | undefined;
   try {
-    await client.connect();
+    client = buildClient(parsed);
+    await connectDatabaseClient(client, parsed);
     return await fn(client);
   } finally {
-    await client.end().catch(() => undefined);
+    if (client) await closeClient(client);
   }
 }
 

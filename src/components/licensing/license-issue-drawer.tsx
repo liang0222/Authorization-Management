@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
@@ -26,8 +26,10 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { FormError, FormField, FormHint } from "@/components/app/form-field";
 import { SecretReveal } from "@/components/app/secret-reveal";
+import { ErrorState } from "@/components/app/feedback";
 import { apiRequest, ClientApiError } from "@/lib/client/api";
 import { useResource } from "@/lib/client/use-resource";
+import { activationDeadlineInput, resolveIssueDefaults } from "@/lib/client/issue-defaults";
 import { DURATION_PRESETS } from "@/lib/domain/period";
 import { formatDateTime } from "@/lib/format";
 import type { Lookups } from "@/lib/types";
@@ -46,6 +48,24 @@ const DURATION_CHOICES = [
   { id: "custom", label: "自定义", duration: { unit: "day" as const, value: 45 } },
 ];
 
+interface IssueFormProps {
+  defaultProductId?: string;
+  defaultCustomerId?: string;
+  defaultPlanId?: string;
+  onIssued?: () => void;
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
+}
+
+interface LoadedIssueFormProps extends IssueFormProps {
+  lookups: Lookups;
+  customerSearch: string;
+  customerSearchPending: boolean;
+  customerSearchError: string | null;
+  onCustomerSearchChange: (value: string) => void;
+  onCustomerChange: (customer: Lookups["customers"][number]) => void;
+}
+
 /**
  * 签发授权抽屉（规格 7.1 / 7.2）。
  * 表单真实提交到 POST /api/v1/admin/licenses，成功后一次性展示兑换码。
@@ -55,48 +75,145 @@ export function LicenseIssueDrawer({
   onOpenChange,
   onIssued,
   defaultProductId,
+  defaultCustomerId,
+  defaultPlanId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onIssued?: () => void;
   defaultProductId?: string;
+  defaultCustomerId?: string;
+  defaultPlanId?: string;
 }) {
   const [submitting, setSubmitting] = useState(false);
   return (
     <Drawer open={open} onOpenChange={(next) => !submitting && onOpenChange(next)} direction="right">
       <DrawerContent className="w-full sm:max-w-[560px]">
-        <IssueForm
+        {open ? <IssueFormLoader
+          key={[defaultProductId, defaultCustomerId, defaultPlanId].join(":")}
           defaultProductId={defaultProductId}
+          defaultCustomerId={defaultCustomerId}
+          defaultPlanId={defaultPlanId}
           onIssued={onIssued}
           submitting={submitting}
           setSubmitting={setSubmitting}
-        />
+        /> : null}
       </DrawerContent>
     </Drawer>
   );
 }
 
-function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
-  defaultProductId?: string;
-  onIssued?: () => void;
-  submitting: boolean;
-  setSubmitting: (value: boolean) => void;
-}) {
-  const lookups = useResource<Lookups>("/api/v1/admin/lookups");
-  const [productId, setProductId] = useState(defaultProductId ?? "");
-  const [customerId, setCustomerId] = useState("");
-  const [planId, setPlanId] = useState<string>("none");
-  const [durationId, setDurationId] = useState("30d");
-  const [customUnit, setCustomUnit] = useState<"day" | "month">("day");
-  const [customValue, setCustomValue] = useState("45");
-  const [startPolicy, setStartPolicy] = useState<"on_first_activation" | "fixed_start">("on_first_activation");
+/** Mount the editable form only after lookups arrive; refreshes never reset user input. */
+function IssueFormLoader(props: IssueFormProps) {
+  const [customerSearchDraft, setCustomerSearchDraft] = useState("");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState(props.defaultCustomerId ?? "");
+  const [selectedCustomer, setSelectedCustomer] = useState<Lookups["customers"][number] | null>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setCustomerSearch(customerSearchDraft.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [customerSearchDraft]);
+  const lookupUrl = useMemo(() => {
+    const params = new URLSearchParams();
+    if (props.defaultCustomerId) params.set("customerId", props.defaultCustomerId);
+    const query = params.toString();
+    return query ? `/api/v1/admin/lookups?${query}` : "/api/v1/admin/lookups";
+  }, [props.defaultCustomerId]);
+  const lookups = useResource<Lookups>(lookupUrl);
+  const customerSearchUrl = useMemo(() => {
+    if (!customerSearch) return null;
+    const params = new URLSearchParams({ q: customerSearch });
+    if (selectedCustomerId) params.set("customerId", selectedCustomerId);
+    return `/api/v1/admin/lookups/customers?${params.toString()}`;
+  }, [customerSearch, selectedCustomerId]);
+  const customerSearchResults = useResource<{ items: Lookups["customers"] }>(customerSearchUrl);
+  const customerOptions = useMemo(() => {
+    const options = customerSearch
+      ? customerSearchResults.error ? [] : customerSearchResults.data?.items ?? []
+      : lookups.data?.customers ?? [];
+    if (!selectedCustomer || options.some((customer) => customer.id === selectedCustomer.id)) return options;
+    return [selectedCustomer, ...options];
+  }, [customerSearch, customerSearchResults.data, customerSearchResults.error, lookups.data, selectedCustomer]);
+  if (lookups.error && !lookups.data) {
+    return (
+      <>
+        <DrawerHeader>
+          <DrawerTitle>签发授权</DrawerTitle>
+          <DrawerDescription>加载签发表单失败，请重试。</DrawerDescription>
+        </DrawerHeader>
+        <ErrorState error={lookups.error} onRetry={lookups.refresh} className="m-4" />
+      </>
+    );
+  }
+  if (lookups.data) {
+    const formKey = [props.defaultProductId, props.defaultCustomerId, props.defaultPlanId].join(":");
+    const currentLookups = { ...lookups.data, customers: customerOptions };
+    return (
+      <IssueForm
+        key={formKey}
+        {...props}
+        lookups={currentLookups}
+        customerSearch={customerSearchDraft}
+        customerSearchPending={Boolean(customerSearch && (
+          customerSearchDraft.trim() !== customerSearch ||
+          customerSearchResults.isLoading ||
+          customerSearchResults.isRefreshing
+        ))}
+        customerSearchError={customerSearchResults.error?.message ?? null}
+        onCustomerSearchChange={setCustomerSearchDraft}
+        onCustomerChange={(customer) => {
+          setSelectedCustomerId(customer.id);
+          setSelectedCustomer(customer);
+        }}
+      />
+    );
+  }
+  return (
+    <>
+      <DrawerHeader>
+        <DrawerTitle>签发授权</DrawerTitle>
+        <DrawerDescription>正在加载产品、客户与套餐。</DrawerDescription>
+      </DrawerHeader>
+      <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted-foreground" role="status">
+        <Loader2 className="size-4 animate-spin" aria-hidden /> 正在加载签发表单…
+      </div>
+    </>
+  );
+}
+
+function IssueForm({
+  defaultProductId,
+  defaultCustomerId,
+  defaultPlanId,
+  lookups,
+  customerSearch,
+  customerSearchPending,
+  customerSearchError,
+  onCustomerSearchChange,
+  onCustomerChange,
+  onIssued,
+  submitting,
+  setSubmitting,
+}: LoadedIssueFormProps) {
+  const [initial] = useState(() => resolveIssueDefaults({ productId: defaultProductId, customerId: defaultCustomerId, planId: defaultPlanId }, lookups));
+  const initialPlan = initial.plan;
+  const [productId, setProductId] = useState(initial.productId);
+  const [customerId, setCustomerId] = useState(initial.customerId);
+  const [planId, setPlanId] = useState(initialPlan?.id ?? "none");
+  const [durationId, setDurationId] = useState(() => initialPlan
+    ? DURATION_PRESETS.find((item) => item.duration.unit === initialPlan.duration.unit && item.duration.value === initialPlan.duration.value)?.id ?? "custom"
+    : "30d");
+  const [customUnit, setCustomUnit] = useState<"day" | "month">(initialPlan?.duration.unit === "month" ? "month" : "day");
+  const [customValue, setCustomValue] = useState(String(initialPlan?.duration.value ?? 45));
+  const [startPolicy, setStartPolicy] = useState<"on_first_activation" | "fixed_start">(initialPlan?.startPolicy === "fixed_start" ? "fixed_start" : "on_first_activation");
   const [startsAt, setStartsAt] = useState("");
-  const [activationDeadline, setActivationDeadline] = useState("");
-  const [maxDevices, setMaxDevices] = useState("1");
-  const [maxActivationCount, setMaxActivationCount] = useState("");
-  const [maxSubjects, setMaxSubjects] = useState("");
-  const [offlineAllowed, setOfflineAllowed] = useState(false);
-  const [offlineGraceDays, setOfflineGraceDays] = useState("7");
+  const [activationDeadline, setActivationDeadline] = useState(() => activationDeadlineInput(initialPlan?.activationDeadlineDays ?? null));
+  const [maxDevices, setMaxDevices] = useState(String(initialPlan?.maxDevices ?? 1));
+  const [maxActivationCount, setMaxActivationCount] = useState(initialPlan?.maxActivationCount == null ? "" : String(initialPlan.maxActivationCount));
+  const [maxSubjects, setMaxSubjects] = useState(initialPlan?.maxSubjects == null ? "" : String(initialPlan.maxSubjects));
+  const [offlineAllowed, setOfflineAllowed] = useState(initialPlan?.offlineAllowed ?? false);
+  const [refundActivationOnRelease, setRefundActivationOnRelease] = useState(initialPlan?.refundActivationOnRelease ?? false);
+  const [offlineGraceDays, setOfflineGraceDays] = useState(initialPlan ? String(initialPlan.offlineGraceSeconds / 86400) : "7");
   const [notes, setNotes] = useState("");
   const [externalOrderId, setExternalOrderId] = useState("");
   const [featureOverrides, setFeatureOverrides] = useState<Record<string, boolean>>({});
@@ -104,17 +221,43 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [result, setResult] = useState<IssueResult | null>(null);
 
-  const products = (lookups.data?.products ?? []).filter((product) => product.status === "active");
-  const plans = (lookups.data?.plans ?? []).filter((plan) => plan.productId === productId);
-  const productFeatures = (lookups.data?.features ?? []).filter(
+  const products = lookups.products.filter((product) => product.status === "active");
+  const plans = lookups.plans.filter((plan) => plan.productId === productId);
+  const selectedPlan = plans.find((plan) => plan.id === planId);
+  const normalizedCustomerSearch = customerSearch.trim().toLocaleLowerCase();
+  const hasCustomerSearchMatch = !normalizedCustomerSearch || lookups.customers.some((customer) =>
+    [customer.name, customer.email, customer.customer_code].some((value) =>
+      value?.toLocaleLowerCase().includes(normalizedCustomerSearch),
+    ),
+  );
+  const productFeatures = lookups.features.filter(
     (feature) => feature.productId === productId && feature.valueType === "boolean",
   );
+
+  function resetPlanFields() {
+    setDurationId("30d");
+    setCustomUnit("day");
+    setCustomValue("45");
+    setStartPolicy("on_first_activation");
+    setStartsAt("");
+    setActivationDeadline("");
+    setMaxDevices("1");
+    setMaxActivationCount("");
+    setMaxSubjects("");
+    setOfflineAllowed(false);
+    setRefundActivationOnRelease(false);
+    setOfflineGraceDays("7");
+  }
 
   // 仅在用户选择套餐时预填，刷新下拉数据不会覆盖随后手动修改的字段。
   function selectPlan(id: string) {
     setPlanId(id);
+    setFeatureOverrides({});
     const selectedPlan = plans.find((plan) => plan.id === id);
-    if (!selectedPlan) return;
+    if (!selectedPlan) {
+      resetPlanFields();
+      return;
+    }
     const { unit, value } = selectedPlan.duration;
     const preset = DURATION_PRESETS.find((item) => item.duration.unit === unit && item.duration.value === value);
     setDurationId(preset?.id ?? "custom");
@@ -122,12 +265,15 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
       setCustomUnit(unit);
       setCustomValue(String(value));
     }
+    setStartsAt("");
     setMaxDevices(String(selectedPlan.maxDevices));
-    setMaxActivationCount(selectedPlan.maxActivationCount ? String(selectedPlan.maxActivationCount) : "");
-    setMaxSubjects(selectedPlan.maxSubjects ? String(selectedPlan.maxSubjects) : "");
+    setMaxActivationCount(selectedPlan.maxActivationCount == null ? "" : String(selectedPlan.maxActivationCount));
+    setMaxSubjects(selectedPlan.maxSubjects == null ? "" : String(selectedPlan.maxSubjects));
     setStartPolicy(selectedPlan.startPolicy === "fixed_start" ? "fixed_start" : "on_first_activation");
+    setActivationDeadline(activationDeadlineInput(selectedPlan.activationDeadlineDays));
+    setRefundActivationOnRelease(selectedPlan.refundActivationOnRelease);
     setOfflineAllowed(selectedPlan.offlineAllowed);
-    setOfflineGraceDays(String(Math.round(selectedPlan.offlineGraceSeconds / 86400)));
+    setOfflineGraceDays(String(selectedPlan.offlineGraceSeconds / 86400));
   }
 
   const chosenDuration = useMemo(() => {
@@ -142,7 +288,6 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
     setResult(null);
     setError(null);
     setFieldErrors({});
-    setPlanId("none");
     setNotes("");
     setExternalOrderId("");
     setFeatureOverrides({});
@@ -162,11 +307,12 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
         startPolicy,
         startsAt: startPolicy === "fixed_start" && startsAt ? new Date(startsAt).toISOString() : null,
         activationDeadlineAt: activationDeadline ? new Date(activationDeadline).toISOString() : null,
-        maxDevices: Number(maxDevices) || 1,
+        maxDevices: Number(maxDevices),
         maxActivationCount: maxActivationCount ? Number(maxActivationCount) : null,
         maxSubjects: maxSubjects ? Number(maxSubjects) : null,
         offlineAllowed,
-        offlineGraceSeconds: offlineAllowed ? Number(offlineGraceDays || 0) * 86400 : 0,
+        refundActivationOnRelease,
+        offlineGraceSeconds: offlineAllowed ? Math.round(Number(offlineGraceDays || 0) * 86400) : 0,
         features: Object.keys(featureOverrides).length > 0 ? featureOverrides : undefined,
         notes: notes || null,
         externalOrderId: externalOrderId || null,
@@ -205,7 +351,7 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
           <SecretReveal
             title="授权已签发"
-            description={`客户可使用该兑换码在客户端激活，到期时间：${result.expiresAt ? formatDateTime(result.expiresAt) : "永久"}`}
+            description={`客户可使用该兑换码在客户端激活，到期时间：${result.expiresAt ? formatDateTime(result.expiresAt) : chosenDuration.unit === "lifetime" ? "永久" : `首次激活后 ${result.durationLabel}`}`}
             secrets={[{ label: "兑换码（仅显示一次）", value: result.licenseKey }]}
             warning="关闭抽屉后无法再次查看明文；如客户丢失，请使用“重发兑换码”。"
           />
@@ -227,8 +373,7 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
                   value={productId}
                   onValueChange={(value) => {
                     setProductId(value);
-                    setPlanId("none");
-                    setFeatureOverrides({});
+                    selectPlan("none");
                   }}
                 >
                   <SelectTrigger id="product" className="w-full">
@@ -245,19 +390,50 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
               </FormField>
 
               <FormField label="客户" htmlFor="customer" required error={fieldErrors.customerId}>
-                <Select value={customerId} onValueChange={setCustomerId}>
-                  <SelectTrigger id="customer" className="w-full">
-                    <SelectValue placeholder="选择客户" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-72">
-                    {lookups.data?.customers.map((customer) => (
-                      <SelectItem key={customer.id} value={customer.id}>
-                        {customer.name}
-                        {customer.email ? ` · ${customer.email}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <div className="space-y-2">
+                  <Input
+                    id="customer-search"
+                    type="search"
+                    value={customerSearch}
+                    onChange={(event) => onCustomerSearchChange(event.target.value)}
+                    placeholder="按名称、邮箱或客户编码搜索"
+                    aria-label="搜索客户"
+                    maxLength={80}
+                  />
+                  <Select
+                    value={customerId}
+                    disabled={customerSearchPending}
+                    onValueChange={(value) => {
+                      setCustomerId(value);
+                      const customer = lookups.customers.find((item) => item.id === value);
+                      if (customer) onCustomerChange(customer);
+                    }}
+                  >
+                    <SelectTrigger id="customer" className="w-full">
+                      <SelectValue placeholder="选择客户" />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {lookups.customers.map((customer) => (
+                        <SelectItem key={customer.id} value={customer.id}>
+                          {customer.name}
+                          {customer.email ? ` · ${customer.email}` : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground" aria-live="polite">
+                    {customerSearchError
+                      ? "客户搜索失败；当前选项仍可用，请重试搜索"
+                      : customerSearchPending
+                        ? "正在搜索客户…"
+                        : normalizedCustomerSearch && !hasCustomerSearchMatch
+                          ? "没有匹配客户，请修改搜索条件"
+                          : customerSearch.trim()
+                        ? "最多显示 50 条匹配结果；当前选择会一并保留"
+                            : "最多显示 500 个客户；可搜索名称、邮箱或客户编码"}
+                  </p>
+                  {customerSearchError ? <p role="alert" className="text-xs text-destructive">{customerSearchError}</p> : null}
+                </div>
               </FormField>
             </div>
 
@@ -396,6 +572,14 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
 
             <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
               <div className="space-y-0.5">
+                <p className="text-sm text-foreground">解绑返还激活次数</p>
+                <p className="text-xs text-muted-foreground">设备解绑时同时返还一次累计激活名额</p>
+              </div>
+              <Switch checked={refundActivationOnRelease} onCheckedChange={setRefundActivationOnRelease} aria-label="解绑是否返还激活次数" />
+            </div>
+
+            <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
+              <div className="space-y-0.5">
                 <p className="text-sm text-foreground">允许离线授权</p>
                 <p className="text-xs text-muted-foreground">离线文件需要签名密钥，超过宽限期必须联网校验</p>
               </div>
@@ -408,6 +592,7 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
                   type="number"
                   min={0}
                   max={365}
+                  step="any"
                   value={offlineGraceDays}
                   onChange={(event) => setOfflineGraceDays(event.target.value)}
                 />
@@ -430,7 +615,9 @@ function IssueForm({ defaultProductId, onIssued, submitting, setSubmitting }: {
                         checked={
                           feature.code in featureOverrides
                             ? Boolean(featureOverrides[feature.code])
-                            : Boolean(feature.defaultValue)
+                            : selectedPlan && Object.hasOwn(selectedPlan.defaultFeatures, feature.code)
+                              ? Boolean(selectedPlan.defaultFeatures[feature.code])
+                              : Boolean(feature.defaultValue)
                         }
                         onCheckedChange={(checked) =>
                           setFeatureOverrides((current) => ({ ...current, [feature.code]: checked }))

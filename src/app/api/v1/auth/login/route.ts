@@ -6,6 +6,7 @@ import { checkRateLimit, recordFailure, resetRateLimit } from "@/lib/http/rate-l
 import { verifyPassword } from "@/lib/auth/password";
 import { verifyTotp } from "@/lib/auth/totp";
 import { openSecret } from "@/lib/auth/secretbox";
+import { resolveLoginMembership } from "@/lib/auth/organization-selection";
 import {
   CSRF_COOKIE,
   SESSION_COOKIE,
@@ -20,6 +21,7 @@ const loginSchema = z.object({
   email: z.string().trim().min(1, "请输入邮箱").email("邮箱格式不正确"),
   password: z.string().min(1, "请输入密码"),
   totp: z.string().trim().optional(),
+  organizationId: z.string().uuid().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -92,16 +94,42 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const membership = await prisma.organization_memberships.findFirst({
+    const memberships = await prisma.organization_memberships.findMany({
       where: { user_id: user.id, status: "active" },
       include: { organizations: true, roles: true },
+      orderBy: [{ created_at: "asc" }, { id: "asc" }],
     });
-    if (!membership) {
+    const membershipResolution = resolveLoginMembership(memberships, body.organizationId);
+    if (membershipResolution.kind === "none") {
       throw new ApiError(403, "FORBIDDEN", "该账号尚未加入任何组织");
     }
-    if (membership.organizations.status !== "active") {
+    if (membershipResolution.kind === "inactive") {
       throw new ApiError(403, "FORBIDDEN", "组织已停用");
     }
+    if (membershipResolution.kind === "unauthorized") {
+      throw new ApiError(403, "FORBIDDEN", "该账号无权访问所选组织");
+    }
+
+    if (membershipResolution.kind === "select") {
+      const response = NextResponse.json(
+        successBody(
+          {
+            organizationSelectionRequired: true,
+            organizations: membershipResolution.memberships.map(({ organizations }) => ({
+              id: organizations.id,
+              name: organizations.name,
+              slug: organizations.slug,
+            })),
+          },
+          meta.requestId,
+        ),
+        { headers: { "cache-control": "no-store" } },
+      );
+      response.headers.set("x-request-id", meta.requestId);
+      return response;
+    }
+
+    const membership = membershipResolution.membership;
 
     const { token, csrfToken, expiresAt } = await createSession({
       userId: user.id,

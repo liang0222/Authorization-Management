@@ -2,11 +2,8 @@ import type { NextRequest } from "next/server";
 import { withAdmin } from "@/lib/auth/guard";
 import { queryLicenseExport, readLicenseFilters } from "@/lib/services/license-list";
 import { writeAudit } from "@/lib/domain/audit";
-
-function csvCell(value: unknown): string {
-  const text = value === null || value === undefined ? "" : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
+import { csvCell as safeCsvCell } from "@/lib/http/csv";
+import { LICENSE_EXPORT_ROW_LIMIT } from "@/lib/domain/license-export";
 
 /**
  * 导出当前筛选结果（规格 15.6）。
@@ -52,7 +49,7 @@ export async function GET(req: NextRequest) {
         row.keyMask,
         row.createdAt,
       ]
-        .map(csvCell)
+        .map(safeCsvCell)
         .join(","),
     );
     const csv = "\ufeff" + [header.join(","), ...lines].join("\n");
@@ -76,6 +73,9 @@ export async function GET(req: NextRequest) {
         "content-type": "text/csv; charset=utf-8",
         "content-disposition": `attachment; filename="licenses-${new Date().toISOString().slice(0, 10)}.csv"`,
         "x-request-id": requestId,
+        "x-export-row-limit": String(LICENSE_EXPORT_ROW_LIMIT),
+        "x-exported-rows": String(collected.length),
+        "x-export-may-be-truncated": String(collected.length === LICENSE_EXPORT_ROW_LIMIT),
         "cache-control": "no-store",
       },
     });

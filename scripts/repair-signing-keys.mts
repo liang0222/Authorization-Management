@@ -29,9 +29,10 @@
  * 环境变量文件默认读 `/etc/licensing-saas/production.env`，可用 SECRETS_ENV_FILE 覆盖。
  * 需要 `LICENSE_DB_URL` 与 `SIGNING_KEY_DIR`。
  */
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { parse as parseDotenv } from "dotenv";
 
 const argv = process.argv.slice(2);
 const apply = argv.includes("--apply");
@@ -44,13 +45,8 @@ if (!["all", "signing", "credentials"].includes(only)) {
 
 const envFile = process.env.SECRETS_ENV_FILE ?? "/etc/licensing-saas/production.env";
 if (existsSync(envFile)) {
-  for (const line of readFileSync(envFile, "utf8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq < 0) continue;
-    process.env[trimmed.slice(0, eq)] ??= trimmed.slice(eq + 1);
-  }
+  const parsed = parseDotenv(readFileSync(envFile, "utf8"));
+  for (const [key, value] of Object.entries(parsed)) process.env[key] ??= value;
 } else {
   console.warn(`[repair] 环境文件不存在：${envFile}（继续用当前进程环境）`);
 }
@@ -70,6 +66,17 @@ const prisma = new PrismaClient({
 /** Ed25519 SPKI DER 固定头，与 signing-key.ts / 管理路由保持一致。 */
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const RAW_KEY_LENGTH = 32;
+
+function privateKeyMatches(publicDer: Uint8Array | null, privatePemPath: string): boolean {
+  if (!publicDer) return false;
+  try {
+    const privateKey = createPrivateKey(readFileSync(privatePemPath));
+    const derived = createPublicKey(privateKey).export({ format: "der", type: "spki" }) as Buffer;
+    return derived.equals(Buffer.from(publicDer));
+  } catch {
+    return false;
+  }
+}
 
 function formatKid(now: Date): string {
   const yyyy = now.getUTCFullYear();
@@ -113,6 +120,11 @@ if (only === "all" || only === "signing") {
   for (const row of rows) {
     const file = resolve(keyDir, basename(row.private_key_ref));
     if (existsSync(file)) {
+      if (!privateKeyMatches(row.public_key, file)) {
+        console.error("   不一致 " + row.kid + "  [" + row.status + "]  磁盘私钥与数据库公钥不匹配；为避免覆盖在用密钥，已跳过");
+        process.exitCode = 1;
+        continue;
+      }
       const print = fingerprint(row.public_key);
       console.log(`   OK   ${row.kid}  [${row.status}]  公钥指纹 ${print}`);
       continue;
@@ -138,7 +150,9 @@ if (only === "all" || only === "signing") {
     const newRef = `${newKid}.pem`;
     const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 
-    writePrivateKey(resolve(keyDir, newRef), pem);
+    if (!writePrivateKey(resolve(keyDir, newRef), pem)) {
+      throw new Error("拒绝覆盖已存在的密钥文件：" + newRef);
+    }
 
     /**
      * 新行**继承原行的状态与时间窗**，不能一律写成 active。
@@ -149,22 +163,29 @@ if (only === "all" || only === "signing") {
      * 于是「轮换预案」被悄悄执行了。
      */
     const nextStatus = row.status;
-    await prisma.signing_keys.update({
-      where: { id: row.id },
-      data: { status: row.status === "active" ? "retiring" : "revoked" },
-    });
-    await prisma.signing_keys.create({
-      data: {
-        organization_id: row.organization_id,
-        product_id: row.product_id,
-        kid: newKid,
-        algorithm: "EdDSA",
-        public_key: Uint8Array.from(der),
-        private_key_ref: newRef,
-        status: nextStatus,
-        not_before: row.not_before,
-        not_after: row.not_after,
-      },
+    // Keep the 0600 private key if the transaction fails or its outcome is uncertain.
+    // A DB commit may have succeeded even if its acknowledgement was lost; deleting
+    // the file would invalidate the newly committed signing key. An orphaned key
+    // file can be inspected and cleaned up after verifying database state.
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.signing_keys.updateMany({
+        where: { id: row.id, status: row.status, private_key_ref: row.private_key_ref },
+        data: { status: row.status === "active" ? "retiring" : "revoked" },
+      });
+      if (changed.count !== 1) throw new Error("密钥记录已被并发修改，停止修复：" + row.kid);
+      await tx.signing_keys.create({
+        data: {
+          organization_id: row.organization_id,
+          product_id: row.product_id,
+          kid: newKid,
+          algorithm: "EdDSA",
+          public_key: Uint8Array.from(der),
+          private_key_ref: newRef,
+          status: nextStatus,
+          not_before: row.not_before,
+          not_after: row.not_after,
+        },
+      });
     });
     console.log(
       `        ↳ 已生成 ${newKid}（公钥指纹 ${fingerprint(der)}，状态 ${nextStatus}），旧行降为 ${row.status === "active" ? "retiring" : "revoked"}`,
@@ -184,6 +205,11 @@ if (only === "all" || only === "credentials") {
   for (const cred of creds) {
     const file = resolve(keyDir, "credentials", `${cred.client_id}.pem`);
     if (existsSync(file)) {
+      if (!privateKeyMatches(cred.public_key, file)) {
+        console.error("   不一致 " + cred.client_id + "  [" + cred.environment + "]  磁盘私钥与数据库公钥不匹配；为避免覆盖在用密钥，已跳过");
+        process.exitCode = 1;
+        continue;
+      }
       console.log(`   OK   ${cred.client_id}  [${cred.environment}]`);
       continue;
     }
@@ -196,10 +222,16 @@ if (only === "all" || only === "credentials") {
     // 这里只是让本机恢复到「能跑起来」的状态。
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const der = publicKey.export({ format: "der", type: "spki" }) as Buffer;
-    writePrivateKey(file, privateKey.export({ format: "pem", type: "pkcs8" }).toString());
-    await prisma.product_credentials.update({
-      where: { id: cred.id },
-      data: { public_key: Uint8Array.from(der) },
+    if (!writePrivateKey(file, privateKey.export({ format: "pem", type: "pkcs8" }).toString())) {
+      throw new Error("拒绝覆盖已存在的凭证私钥文件：" + cred.client_id + ".pem");
+    }
+    // Preserve the private key if commit acknowledgement is uncertain.
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.product_credentials.updateMany({
+        where: { id: cred.id, public_key: cred.public_key },
+        data: { public_key: Uint8Array.from(der) },
+      });
+      if (changed.count !== 1) throw new Error("凭证已被并发修改，停止修复：" + cred.client_id);
     });
     console.log(`        ↳ 新公钥已写回库，指纹 ${fingerprint(der)}（外部调用方需重配公钥）`);
   }

@@ -20,7 +20,7 @@ import { SelectItem } from "@/components/ui/select";
 import { DataTable, type DataColumn } from "@/components/app/data-table";
 import { PaginationBar } from "@/components/app/pagination-bar";
 import { FilterBar, FilterSelect, searchChips, ProductFilter, SelectionBar } from "@/components/app/filter-bar";
-import { resetFilters, setFilters, sortList, useActionDialog, useListQuery } from "@/components/app/list-query";
+import { replaceQuery, resetFilters, setFilters, sortList, useActionDialog, useListQuery } from "@/components/app/list-query";
 import { EmptyState, ErrorState } from "@/components/app/feedback";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { EffectiveStatusBadge } from "@/components/app/status-badge";
@@ -34,6 +34,7 @@ import { durationLabel, formatDate, formatDateTime, formatRelative } from "@/lib
 import { ADMIN_STATUS_LABEL, EFFECTIVE_STATUS_LABEL, type EffectiveStatus, type LicenseAdminStatus } from "@/lib/domain/effective-status";
 import type { LicenseRow, Lookups, PageResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { LICENSE_EXPORT_ROW_LIMIT } from "@/lib/domain/license-export";
 
 const ADMIN_STATUSES: LicenseAdminStatus[] = ["draft", "pending", "active", "suspended", "revoked", "cancelled"];
 function LicensesPageInner() {
@@ -45,11 +46,19 @@ function LicensesPageInner() {
   const sort = params.get("sort");
   const order = (params.get("order") === "asc" ? "asc" : "desc") as "asc" | "desc";
   const productId = params.get("productId") ?? "";
+  const customerId = params.get("customerId") ?? "";
+  const planId = params.get("planId") ?? "";
   const effectiveStatus = params.get("effectiveStatus") ?? "";
   const adminStatuses = params.getAll("adminStatus");
   const expiringInDays = params.get("expiringInDays") ?? "";
 
-  const [issueOpen, setIssueOpen] = useActionDialog("issue");
+  const [actionIssueOpen, setActionIssueOpen] = useActionDialog("issue");
+  const legacyIssueRequested = params.get("issue") === "1";
+  const issueOpen = actionIssueOpen || (legacyIssueRequested && !params.get("action"));
+  const setIssueOpen = (open: boolean) => {
+    setActionIssueOpen(open);
+    if (!open && legacyIssueRequested) replaceQuery({ issue: null });
+  };
   const [batchOpen, setBatchOpen] = useActionDialog("batch");
   const [batchSuspendOpen, setBatchSuspendOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -61,6 +70,8 @@ function LicensesPageInner() {
     sort,
     order,
     productId,
+    customerId,
+    planId,
     effectiveStatus,
     adminStatus: adminStatuses,
     expiringInDays,
@@ -81,6 +92,22 @@ function LicensesPageInner() {
       label: "产品",
       value: product?.name ?? productId,
       onRemove: () => setFilters({ productId: null }),
+    });
+  }
+  if (customerId) {
+    const customer = lookups.data?.customers.find((item) => item.id === customerId);
+    chips.push({
+      label: "客户",
+      value: customer?.name ?? customerId,
+      onRemove: () => setFilters({ customerId: null }),
+    });
+  }
+  if (planId) {
+    const plan = lookups.data?.plans.find((item) => item.id === planId);
+    chips.push({
+      label: "套餐",
+      value: plan?.name ?? planId,
+      onRemove: () => setFilters({ planId: null }),
     });
   }
   if (effectiveStatus) {
@@ -283,7 +310,9 @@ function LicensesPageInner() {
             {hasPermission("license:read") ? (
               <Button variant="outline" size="sm" asChild>
                 <a href={exportUrl} download>
-                  <Download className="size-3.5" /> 导出 CSV
+                  <Download className="size-3.5" /> {data && data.total > LICENSE_EXPORT_ROW_LIMIT
+                    ? "导出前 " + LICENSE_EXPORT_ROW_LIMIT.toLocaleString() + " 条"
+                    : "导出 CSV"}
                 </a>
               </Button>
             ) : null}
@@ -438,7 +467,14 @@ function LicensesPageInner() {
         </div>
       ) : null}
 
-      <LicenseIssueDrawer open={issueOpen && hasPermission("license:issue")} onOpenChange={setIssueOpen} onIssued={refresh} />
+      <LicenseIssueDrawer
+        open={issueOpen && hasPermission("license:issue")}
+        onOpenChange={setIssueOpen}
+        onIssued={refresh}
+        defaultCustomerId={customerId || undefined}
+        defaultProductId={productId || undefined}
+        defaultPlanId={planId || undefined}
+      />
       <LicenseBatchDialog open={batchOpen && hasPermission("license:issue")} onOpenChange={setBatchOpen} onIssued={refresh} />
 
       <ConfirmDialog

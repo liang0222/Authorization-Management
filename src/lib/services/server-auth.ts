@@ -205,10 +205,13 @@ export async function assertServerCredentialScope(identity: ServerIdentity, scop
       status: "active",
       environment: config.credentialEnvironment,
     },
-    select: { scopes: true, expires_at: true },
+    select: { scopes: true, expires_at: true, products: { select: { status: true } } },
   });
   if (!credential || (credential.expires_at && credential.expires_at.getTime() <= Date.now())) {
     throw new ApiError(401, "CLIENT_AUTH_FAILED", "服务端凭证无效或已停用");
+  }
+  if (credential.products.status !== "active") {
+    throw new ApiError(403, "PRODUCT_DISABLED", "产品已禁用");
   }
   if (!credential.scopes.includes(scope)) {
     throw new ApiError(403, "FORBIDDEN", `该服务端凭证缺少 scope：${scope}`);

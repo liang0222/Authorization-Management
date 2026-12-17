@@ -8,26 +8,46 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { apiRequest, ClientApiError } from "@/lib/client/api";
+import { safeAppRedirect } from "@/lib/client/safe-app-redirect";
 import { FormError } from "@/components/app/form-field";
 
-interface LoginResponse {
-  user: { id: string; displayName: string; email: string };
-  organization: { name: string };
-  role: { name: string };
+interface OrganizationOption {
+  id: string;
+  name: string;
+  slug: string;
 }
+
+type LoginResponse =
+  | { organizationSelectionRequired: true; organizations: OrganizationOption[] }
+  | {
+      organizationSelectionRequired?: false;
+      user: { id: string; displayName: string; email: string };
+      organization: { name: string };
+      role: { name: string };
+    };
 
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get("next") ?? "/app/dashboard";
+  const next = safeAppRedirect(searchParams.get("next"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [organizations, setOrganizations] = useState<OrganizationOption[]>([]);
+  const [selectedOrganizationId, setSelectedOrganizationId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  const resetCredentialContext = () => {
+    setOrganizations([]);
+    setSelectedOrganizationId("");
+    setMfaRequired(false);
+    setTotp("");
+  };
 
   // 已登录则直接进入后台，避免重复登录
   useEffect(() => {
@@ -48,8 +68,14 @@ function LoginForm() {
     try {
       const result = await apiRequest<LoginResponse>("/api/v1/auth/login", {
         method: "POST",
-        body: { email, password, totp: totp || undefined },
+        body: { email, password, totp: totp || undefined, organizationId: selectedOrganizationId || undefined },
       });
+      if (result.organizationSelectionRequired) {
+        setOrganizations(result.organizations);
+        setSelectedOrganizationId("");
+        return;
+      }
+      setOrganizations([]);
       toast.success(`欢迎回来，${result.user.displayName}`);
       router.replace(next);
       router.refresh();
@@ -61,7 +87,14 @@ function LoginForm() {
         } else {
           setError(cause.message);
           setFieldErrors(cause.fieldErrors);
-          if (cause.code === "CLIENT_AUTH_FAILED") setPassword("");
+          if (cause.code === "CLIENT_AUTH_FAILED") {
+            setPassword("");
+            setOrganizations([]);
+            setSelectedOrganizationId("");
+          } else if (cause.code === "FORBIDDEN" && organizations.length > 0) {
+            setOrganizations([]);
+            setSelectedOrganizationId("");
+          }
         }
       } else {
         setError("登录失败，请稍后重试");
@@ -93,7 +126,10 @@ function LoginForm() {
             autoComplete="username"
             required
             value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              resetCredentialContext();
+            }}
             placeholder="owner@example.invalid"
             aria-invalid={Boolean(fieldErrors.email)}
             disabled={loading}
@@ -114,7 +150,10 @@ function LoginForm() {
             autoComplete="current-password"
             required
             value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              resetCredentialContext();
+            }}
             placeholder="••••••••••"
             aria-invalid={Boolean(fieldErrors.password)}
             disabled={loading}
@@ -140,11 +179,34 @@ function LoginForm() {
           </div>
         ) : null}
 
+        {organizations.length > 0 ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="organization">选择组织</Label>
+            <Select value={selectedOrganizationId} onValueChange={setSelectedOrganizationId} disabled={loading}>
+              <SelectTrigger id="organization" className="w-full" aria-label="选择组织">
+                <SelectValue placeholder="请选择要进入的组织" />
+              </SelectTrigger>
+              <SelectContent>
+                {organizations.map((organization) => (
+                  <SelectItem key={organization.id} value={organization.id}>
+                    {organization.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">登录后只会显示所选组织的数据和权限。</p>
+          </div>
+        ) : null}
+
         <FormError message={error} />
 
-        <Button type="submit" className="w-full" disabled={loading || !email || !password}>
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={loading || !email || !password || (organizations.length > 0 && !selectedOrganizationId)}
+        >
           {loading ? <Loader2 className="size-4 animate-spin" /> : <LogIn className="size-4" />}
-          {loading ? "正在登录…" : "登录"}
+          {loading ? "正在登录…" : organizations.length > 0 ? "进入所选组织" : "登录"}
         </Button>
       </form>
 

@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { withPublic, withIdempotency } from "@/lib/http/public-api";
-import { ApiError, okResponse } from "@/lib/http/api";
+import { ApiError, okResponse, PUBLIC_REQUEST_BODY_LIMIT_BYTES, readRequestText } from "@/lib/http/api";
 import { activate, assertPublicClientScope } from "@/lib/services/activations";
 
 /**
@@ -39,7 +39,7 @@ const schema = z.object({
  * - 同时签发 access_token 与 refresh_token（refresh 只返回这一次，库里只存哈希）。
  */
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  const rawBody = await readRequestText(req, PUBLIC_REQUEST_BODY_LIMIT_BYTES);
   return withPublic(req, async ({ client, requestId, ip }) => {
     // The idempotency cache must not bypass a later credential-scope change.
     await assertPublicClientScope(client, "activation:create");

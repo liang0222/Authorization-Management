@@ -9,6 +9,21 @@ import {
 import type { DurationUnit } from "@/lib/domain/period";
 import { mapLicenseRow, type LicenseListRow } from "@/lib/services/licenses";
 import type { PageResult } from "@/lib/http/api";
+import { ApiError } from "@/lib/http/api";
+import { LICENSE_EXPORT_ROW_LIMIT } from "@/lib/domain/license-export";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function optionalUuid(search: URLSearchParams, name: string): string | undefined {
+  const value = search.get(name)?.trim();
+  if (!value) return undefined;
+  if (!UUID_PATTERN.test(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 必须是有效 UUID", {
+      fieldErrors: { [name]: "必须是有效 UUID" },
+    });
+  }
+  return value;
+}
 
 /**
  * 授权列表：服务端分页/排序/筛选。
@@ -54,28 +69,93 @@ export interface LicenseQueryParams {
   order: "asc" | "desc";
   productId?: string;
   customerId?: string;
+  planId?: string;
   adminStatus?: string[];
   effectiveStatus?: string;
   expiringInDays?: number;
   createdFrom?: string;
   createdTo?: string;
+  createdToExclusive?: boolean;
 }
 
 type LicenseFilters = Omit<LicenseQueryParams, "page" | "pageSize" | "offset">;
 
+function readTimestamp(search: URLSearchParams, name: string, endOfDate = false): string | undefined {
+  const value = search.get(name)?.trim();
+  if (!value) return undefined;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value + "T00:00:00.000Z");
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+      throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 必须是有效日期");
+    }
+    if (endOfDate) date.setUTCDate(date.getUTCDate() + 1);
+    return date.toISOString();
+  }
+
+  const fractionalSeconds = value.match(/\.(\d+)(?=(?:Z|[+-]\d{2}:\d{2})$)/i)?.[1];
+  if (fractionalSeconds && fractionalSeconds.length > 3) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 最多支持毫秒精度");
+  }
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+  if (!hasTimezone || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 必须是 ISO 日期或带时区的时间");
+  }
+  const calendarDate = value.slice(0, 10);
+  const date = new Date(calendarDate + "T00:00:00.000Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== calendarDate) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 必须是有效日期");
+  }
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 " + name + " 必须是有效时间");
+  }
+  return parsed.toISOString();
+}
+
 /** 列表与导出共享相同的筛选和排序，导出不使用页面偏移。 */
 export function readLicenseFilters(search: URLSearchParams): LicenseFilters {
+  const adminStatus = search.getAll("adminStatus");
+  const invalidAdminStatus = adminStatus.filter((status) => !Object.hasOwn(ADMIN_STATUS_LABEL, status));
+  if (invalidAdminStatus.length > 0) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 adminStatus 包含未知状态");
+  }
+
+  const effectiveStatus = search.get("effectiveStatus") ?? undefined;
+  if (effectiveStatus && !Object.hasOwn(EFFECTIVE_STATUS_LABEL, effectiveStatus)) {
+    throw new ApiError(400, "INVALID_REQUEST", "筛选参数 effectiveStatus 包含未知状态");
+  }
+
+  const expiringText = search.get("expiringInDays");
+  let expiringInDays: number | undefined;
+  if (expiringText !== null && expiringText.trim() !== "") {
+    expiringInDays = Number(expiringText);
+    if (!Number.isInteger(expiringInDays) || expiringInDays < 1 || expiringInDays > 3650) {
+      throw new ApiError(400, "INVALID_REQUEST", "筛选参数 expiringInDays 必须是 1 到 3650 的整数");
+    }
+  }
+
+  const createdFrom = readTimestamp(search, "createdFrom");
+  const createdToText = search.get("createdTo")?.trim();
+  const createdToExclusive = Boolean(createdToText && /^\d{4}-\d{2}-\d{2}$/.test(createdToText));
+  const createdTo = readTimestamp(search, "createdTo", createdToExclusive);
+  if (createdFrom && createdTo && Date.parse(createdFrom) > Date.parse(createdTo)) {
+    throw new ApiError(400, "INVALID_REQUEST", "createdFrom 不能晚于 createdTo");
+  }
+
   return {
     q: (search.get("q") ?? "").trim(),
     sort: search.get("sort"),
     order: search.get("order") === "asc" ? "asc" : "desc",
-    productId: search.get("productId") ?? undefined,
-    customerId: search.get("customerId") ?? undefined,
-    adminStatus: search.getAll("adminStatus"),
-    effectiveStatus: search.get("effectiveStatus") ?? undefined,
-    expiringInDays: Number(search.get("expiringInDays")) || undefined,
-    createdFrom: search.get("createdFrom") ?? undefined,
-    createdTo: search.get("createdTo") ?? undefined,
+    productId: optionalUuid(search, "productId"),
+    customerId: optionalUuid(search, "customerId"),
+    planId: optionalUuid(search, "planId"),
+    adminStatus: Array.from(new Set(adminStatus)),
+    effectiveStatus,
+    expiringInDays,
+    createdFrom,
+    createdTo,
+    createdToExclusive,
   };
 }
 
@@ -116,6 +196,10 @@ function buildWhere(orgId: string, params: LicenseQueryParams): { clause: string
     args.push(params.customerId);
     conditions.push(`l.customer_id = $${args.length}::uuid`);
   }
+  if (params.planId) {
+    args.push(params.planId);
+    conditions.push(`l.plan_id = $${args.length}::uuid`);
+  }
   if (params.adminStatus && params.adminStatus.length > 0) {
     const statuses = params.adminStatus.filter((s) => Object.hasOwn(ADMIN_STATUS_LABEL, s));
     if (statuses.length > 0) {
@@ -135,7 +219,7 @@ function buildWhere(orgId: string, params: LicenseQueryParams): { clause: string
   }
   if (params.createdTo) {
     args.push(params.createdTo);
-    conditions.push(`l.created_at <= $${args.length}::timestamptz`);
+    conditions.push("l.created_at " + (params.createdToExclusive ? "<" : "<=") + " $" + args.length + "::timestamptz");
   }
   if (params.q) {
     args.push(`%${params.q}%`);
@@ -223,7 +307,7 @@ async function readRows(params: LicenseQueryParams, { clause, args }: ReturnType
 
 /** 一次读取导出上限，避免分批查询重复排序、计数和并发写入造成的跨页重复。 */
 export function queryLicenseExport(organizationId: string, filters: LicenseFilters) {
-  const params = { ...filters, page: 1, pageSize: 5000 };
+  const params = { ...filters, page: 1, pageSize: LICENSE_EXPORT_ROW_LIMIT };
   return readRows(params, buildWhere(organizationId, params));
 }
 
@@ -255,7 +339,7 @@ export async function queryLicenses(
   };
 }
 
-/** 授权详情：概览 + 设备 + 功能 + 续费 + 事件。 */
+/** 授权详情：概览 + 功能 + 续费 + 事件；激活历史由专用分页接口提供。 */
 export async function getLicenseDetail(organizationId: string, licenseId: string) {
   const license = await prisma.licenses.findFirst({
     where: { id: licenseId, organization_id: organizationId, deleted_at: null },
@@ -266,16 +350,14 @@ export async function getLicenseDetail(organizationId: string, licenseId: string
       license_keys: { orderBy: { created_at: "desc" } },
       license_features: { orderBy: { feature_code: "asc" } },
       license_renewals: { orderBy: { created_at: "desc" } },
-      activations: {
-        orderBy: { activated_at: "desc" },
-        include: { devices: true },
-      },
       users: { select: { id: true, display_name: true, email: true } },
     },
   });
   if (!license) return null;
 
-  const activeDevices = license.activations.filter((a) => a.status === "active").length;
+  const activeDevices = await prisma.activations.count({
+    where: { license_id: licenseId, organization_id: organizationId, status: "active" },
+  });
   const effective = computeEffectiveState(
     {
       adminStatus: license.admin_status,
@@ -293,7 +375,10 @@ export async function getLicenseDetail(organizationId: string, licenseId: string
   );
 
   const events = await prisma.activation_events.findMany({
-    where: { organization_id: organizationId, activation_id: { in: license.activations.map((a) => a.id) } },
+    where: {
+      organization_id: organizationId,
+      activations: { license_id: licenseId, organization_id: organizationId },
+    },
     orderBy: { created_at: "desc" },
     take: 50,
   });

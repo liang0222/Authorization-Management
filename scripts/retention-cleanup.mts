@@ -2,13 +2,13 @@
  * 数据保留清理（规格 17.5）。
  *
  * 只删「已经过保留期、且不属于合规留档」的数据：
- * - api_request_logs：90 天（聚合统计不依赖明细）
  * - activation_events：180 天
  * - admin_sessions：过期或已撤销 30 天以上
  * - idempotency_records：已过期 7 天以上
  * - rate_limit_buckets：窗口已过期 1 天以上
  *
- * audit_logs 不在这里删（3 年，且需要可审计的删除动作本身）。
+ * api_request_logs 与 audit_logs 由应用后台任务按各组织的系统设置清理；
+ * 这里不再使用固定保留期，避免手工清理绕过租户设置。
  *
  * 用法：npx tsx scripts/retention-cleanup.mts [--apply] [--dry-run]
  * 默认 dry-run；`--apply` 才真正执行 DELETE。
@@ -33,12 +33,6 @@ interface Step {
 }
 
 const steps: Step[] = [
-  {
-    name: "api_request_logs",
-    cutoffs: [{ label: "90d", value: daysAgo(90) }],
-    count: (c) => prisma.api_request_logs.count({ where: { created_at: { lt: c } } }),
-    remove: (c) => prisma.api_request_logs.deleteMany({ where: { created_at: { lt: c } } }).then((r) => r.count),
-  },
   {
     name: "activation_events",
     cutoffs: [{ label: "180d", value: daysAgo(180) }],

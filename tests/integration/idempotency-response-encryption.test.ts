@@ -6,6 +6,7 @@ import type { PrismaClient } from "@/generated/prisma/client";
 import { pruneExpiredIdempotencyRecords } from "@/lib/services/idempotency-cleanup";
 import {
   desktopContext,
+  adminJson,
   issueLicense,
   login,
   prepareActivation,
@@ -25,7 +26,7 @@ describe("幂等响应密文与过期清理", () => {
     const databaseUrl = process.env.LICENSE_DB_URL ?? "";
     if (!databaseUrl.includes("licensing_stage5")) {
       throw new Error(
-        `拒绝在非阶段5临时库上运行幂等响应测试（LICENSE_DB_URL=${databaseUrl || "<未设置>"}）。`,
+        `拒绝在非阶段5临时库上运行幂等响应测试（LICENSE_DB_URL=${databaseUrl ? "<已设置但不是阶段库>" : "<未设置>"}）。`,
       );
     }
 
@@ -146,6 +147,71 @@ describe("幂等响应密文与过期清理", () => {
             product_id: productId,
             scope: "activations",
             idempotency_key: idleLegacyKey,
+          },
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("原子占位并发同键请求，并限制键长度至数据库列宽", async () => {
+    const context = await desktopContext(owner);
+    const issued = await issueLicense(owner, context, { maxDevices: 2 });
+    const prepared = await prepareActivation(issued.licenseKey, "idempotency-race");
+    const concurrentKey = "it-same-key-" + randomUUID();
+    temporaryIdempotencyKeys.push(concurrentKey);
+
+    const concurrent = await Promise.all([
+      publicJson("/api/v1/activations", { body: prepared.body, idempotencyKey: concurrentKey }),
+      publicJson("/api/v1/activations", { body: prepared.body, idempotencyKey: concurrentKey }),
+    ]);
+    const first = concurrent.find((result) => result.status === 201 && !result.headers.has("x-idempotent-replay"));
+    expect(first).toBeDefined();
+
+    let replay = concurrent.find((result) => result !== first);
+    expect(replay).toBeDefined();
+    if (replay!.status === 409) {
+      expect(replay!.json.code).toBe("IDEMPOTENCY_CONFLICT");
+      expect(replay!.headers.get("retry-after")).toBe("1");
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      replay = await publicJson("/api/v1/activations", {
+        body: prepared.body,
+        idempotencyKey: concurrentKey,
+      });
+    }
+    expect(replay!.status).toBe(201);
+    expect(replay!.headers.get("x-idempotent-replay")).toBe("true");
+
+    const detail = await adminJson<{
+      license: { activeDevices: number; activationCount: number };
+    }>(owner, "/api/v1/admin/licenses/" + issued.id);
+    expect(detail.status).toBe(200);
+    expect(detail.json.data!.license.activeDevices).toBe(1);
+    expect(detail.json.data!.license.activationCount).toBe(1);
+
+    const prefix = "it-maximum-" + randomUUID();
+    const maxLengthKey = prefix + "k".repeat(120 - prefix.length);
+    const tooLongKey = maxLengthKey + "x";
+    temporaryIdempotencyKeys.push(maxLengthKey);
+    const boundaryLicense = await issueLicense(owner, context, { maxDevices: 1 });
+    const boundaryActivation = await prepareActivation(boundaryLicense.licenseKey, "idempotency-key-boundary");
+    const accepted = await publicJson("/api/v1/activations", {
+      body: boundaryActivation.body,
+      idempotencyKey: maxLengthKey,
+    });
+    expect(accepted.status).toBe(201);
+    const rejected = await publicJson("/api/v1/activations", {
+      body: boundaryActivation.body,
+      idempotencyKey: tooLongKey,
+    });
+    expect(rejected.status).toBe(400);
+    expect(rejected.json.code).toBe("INVALID_REQUEST");
+    expect(
+      await prisma!.idempotency_records.findUnique({
+        where: {
+          product_id_scope_idempotency_key: {
+            product_id: productId,
+            scope: "activations",
+            idempotency_key: tooLongKey,
           },
         },
       }),

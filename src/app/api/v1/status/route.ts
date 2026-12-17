@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { enforceRateLimit, PUBLIC_RATE_LIMITS } from "@/lib/services/rate-limit-store";
+import { clientIp } from "@/lib/http/client-ip";
 
 /**
  * GET /api/v1/status —— 公开健康状态（规格 27.2 的 /developers/status 数据源）。
@@ -15,10 +16,7 @@ interface StatusRow {
 }
 
 export async function GET(req: Request) {
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    req.headers.get("x-real-ip") ??
-    "unknown";
+  const ip = clientIp(req.headers) ?? "unknown";
 
   let limit = { limit: PUBLIC_RATE_LIMITS.default.limit, remaining: 0, resetSeconds: 60 };
   try {

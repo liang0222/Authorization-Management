@@ -1,7 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { bytesEqual, sha256, randomToken } from "@/lib/auth/totp";
-import { ROLE_PRESETS } from "@/lib/domain/permissions";
 import { config } from "@/lib/config";
 
 export const SESSION_COOKIE = "lic_session";
@@ -89,11 +88,6 @@ export async function resolveSession(token: string | undefined | null): Promise<
     select: { permission_code: true },
   });
   const permissions = new Set(roleRows.map((row) => row.permission_code));
-  if (permissions.size === 0) {
-    // 兜底：自定义角色没有显式权限记录时，按系统预设匹配
-    const preset = ROLE_PRESETS.find((item) => item.code === membership.roles.code);
-    preset?.permissions.forEach((code) => permissions.add(code));
-  }
 
   return {
     sessionId: session.id,

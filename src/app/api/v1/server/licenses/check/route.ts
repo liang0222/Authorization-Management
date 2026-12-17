@@ -17,17 +17,26 @@ const schema = z.object({
   required_features: z.array(z.string().min(1).max(80)).max(64).default([]),
 });
 
+const CANDIDATE_PAGE_SIZE = 20;
+
 /**
  * POST /api/v1/server/licenses/check（规格 4.12）。
  *
  * 给「网站后端 / 小程序后端」这类可信服务端用的授权检查：
- * - 认证靠 private_key_jwt 断言（见 `authenticateServerAssertion`），不认 X-Client-ID。
+ * - 认证支持 private_key_jwt 断言或 `/oauth/token` 签发的短期服务端访问令牌，不认 X-Client-ID。
  * - 入参的 `identity.subject_token` 是调用方后端已经验证过的用户标识，
  *   服务端只做 `sha256(subject_token)` 后与 `customer_identities` 比对，不保存明文。
  * - 返回授权是否覆盖所需功能；缺哪些功能写在 `missing_features`，便于调用方降级。
  */
 export async function POST(req: NextRequest) {
-  return withServerAssertion(req, async ({ identity: server, requestId }) => {
+  return withServerAssertion(req, async ({ identity: server, tokenScopes, requestId }) => {
+    // Access tokens can only narrow the credential's current grants. A token minted before
+    // a scope change cannot retain a scope that its own signed scope list did not include.
+    if (tokenScopes && !tokenScopes.includes("server:check")) {
+      throw new ApiError(403, "FORBIDDEN", "服务端访问令牌缺少 scope：server:check");
+    }
+    // Recheck the live credential on every use so disabled/expired credentials and revoked
+    // scopes take effect before a cached access token expires.
     await assertServerCredentialScope(server, "server:check");
     const body = await readJson(req, schema);
 
@@ -64,18 +73,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const candidates = await prisma.licenses.findMany({
-      where: {
-        organization_id: server.organizationId,
-        product_id: server.productId,
-        customer_id: binding.customer_id,
-        admin_status: { in: ["active", "suspended"] },
-      },
-      include: { products: true },
-      orderBy: { expires_at: { sort: "desc", nulls: "first" } },
-      take: 20,
-    });
-
     const now = new Date();
     let best:
       | {
@@ -87,39 +84,87 @@ export async function POST(req: NextRequest) {
           expiresScore: number;
         }
       | null = null;
+    let candidateOffset = 0;
 
-    for (const license of candidates) {
-      const activeCount = await prisma.activations.count({
-        where: { license_id: license.id, status: "active" },
-      });
-      const state = computeEffectiveState(
-        {
-          adminStatus: license.admin_status,
-          productStatus: license.products.status,
-          startsAt: license.starts_at,
-          expiresAt: license.expires_at,
-          activationDeadlineAt: license.activation_deadline_at,
-          hasActivated: license.activation_count > 0 || license.starts_at !== null,
-          activeDeviceCount: activeCount,
-          maxDevices: license.max_devices,
-          activationCount: license.activation_count,
-          maxActivationCount: license.max_activation_count,
+    // Scan in expiry order so large customers never get a false denial from a fixed
+    // candidate cap. Counts are fetched once per page instead of one query per license.
+    while (true) {
+      const candidates = await prisma.licenses.findMany({
+        where: {
+          organization_id: server.organizationId,
+          product_id: server.productId,
+          customer_id: binding.customer_id,
+          admin_status: { in: ["active", "suspended"] },
         },
-        now,
+        select: {
+          id: true,
+          admin_status: true,
+          starts_at: true,
+          expires_at: true,
+          activation_deadline_at: true,
+          activation_count: true,
+          max_devices: true,
+          max_activation_count: true,
+          entitlements_version: true,
+          feature_snapshot: true,
+          products: { select: { status: true } },
+        },
+        orderBy: [
+          { expires_at: { sort: "desc", nulls: "first" } },
+          { id: "asc" },
+        ],
+        skip: candidateOffset,
+        take: CANDIDATE_PAGE_SIZE,
+      });
+      if (candidates.length === 0) break;
+
+      const activeCounts = await prisma.activations.groupBy({
+        by: ["license_id"],
+        where: {
+          license_id: { in: candidates.map((license) => license.id) },
+          status: "active",
+        },
+        _count: { _all: true },
+      });
+      const activeCountByLicense = new Map(
+        activeCounts.map((row) => [row.license_id, row._count._all]),
       );
-      if (!state.usable) continue;
-      // 同一客户可能有多份授权：优先长期有效（永久 > 到期最晚）。
-      const score = license.expires_at ? license.expires_at.getTime() : Number.MAX_SAFE_INTEGER;
-      if (!best || score > best.expiresScore) {
-        best = {
-          id: license.id,
-          status: state.status,
-          expiresAt: license.expires_at,
-          version: license.entitlements_version,
-          entitlements: (license.feature_snapshot ?? {}) as Record<string, unknown>,
-          expiresScore: score,
-        };
+
+      for (const license of candidates) {
+        const state = computeEffectiveState(
+          {
+            adminStatus: license.admin_status,
+            productStatus: license.products.status,
+            startsAt: license.starts_at,
+            expiresAt: license.expires_at,
+            activationDeadlineAt: license.activation_deadline_at,
+            hasActivated: license.activation_count > 0 || license.starts_at !== null,
+            activeDeviceCount: activeCountByLicense.get(license.id) ?? 0,
+            maxDevices: license.max_devices,
+            activationCount: license.activation_count,
+            maxActivationCount: license.max_activation_count,
+          },
+          now,
+        );
+        if (!state.usable) continue;
+        // 同一客户可能有多份授权：优先长期有效（永久 > 到期最晚）。
+        const score = license.expires_at ? license.expires_at.getTime() : Number.MAX_SAFE_INTEGER;
+        if (!best || score > best.expiresScore) {
+          best = {
+            id: license.id,
+            status: state.status,
+            expiresAt: license.expires_at,
+            version: license.entitlements_version,
+            entitlements: (license.feature_snapshot ?? {}) as Record<string, unknown>,
+            expiresScore: score,
+          };
+        }
       }
+
+      // Every later page has an equal or shorter expiry, so this page already
+      // contains the best usable license when one was found.
+      if (best || candidates.length < CANDIDATE_PAGE_SIZE) break;
+      candidateOffset += candidates.length;
     }
 
     if (!best) {

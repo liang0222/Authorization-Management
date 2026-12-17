@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   Ban,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   FileKey,
   History,
   Laptop,
@@ -34,7 +36,7 @@ import { ActivationActions } from "@/components/licensing/activation-actions";
 import { useResource } from "@/lib/client/use-resource";
 import { useSession } from "@/lib/client/session-context";
 import { durationLabel, formatDate, formatDateTime, formatRelative } from "@/lib/format";
-import type { LicenseRow } from "@/lib/types";
+import type { LicenseRow, PageResult } from "@/lib/types";
 
 interface DetailResponse {
   license: {
@@ -80,20 +82,6 @@ interface DetailResponse {
     notes: string | null;
     createdAt: string;
   }>;
-  activations: Array<{
-    id: string;
-    status: string;
-    deviceId: string;
-    deviceName: string | null;
-    platform: string;
-    instanceId: string;
-    clientVersion: string | null;
-    activatedAt: string;
-    lastSeenAt: string;
-    releasedAt: string | null;
-    revokedAt: string | null;
-    lastIp: string | null;
-  }>;
   events: Array<{ id: string; activationId: string; type: string; actorType: string; createdAt: string; details: unknown }>;
   auditLogs: Array<{
     id: string;
@@ -105,6 +93,17 @@ interface DetailResponse {
     createdAt: string;
   }>;
 }
+
+type ActivationRow = {
+  id: string;
+  status: string;
+  deviceName: string | null;
+  platform: string;
+  instanceId: string;
+  activatedAt: string;
+  lastSeenAt: string;
+  lastIp: string | null;
+};
 
 const MODE_LABEL: Record<string, string> = {
   append: "顺延（从原到期时间）",
@@ -118,7 +117,18 @@ export default function LicenseDetailPage() {
   const { data, error, isLoading, refresh } = useResource<DetailResponse>(id ? `/api/v1/admin/licenses/${id}` : null);
   const { session, hasPermission } = useSession();
   const [tab, setTab] = useState("overview");
+  const [activationPagination, setActivationPagination] = useState({ id, page: 1 });
+  const activationPage = activationPagination.id === id ? activationPagination.page : 1;
+  const activationResource = useResource<PageResult<ActivationRow>>(
+    tab === "activations" && id
+      ? `/api/v1/admin/licenses/${id}/activations?page=${activationPage}&pageSize=20`
+      : null,
+  );
   const [featureDialogOpen, setFeatureDialogOpen] = useState(false);
+  const refreshActivationData = () => {
+    activationResource.refresh();
+    refresh();
+  };
 
   const license = data?.license;
   // 能签发授权的人才能调权限位（与后端 license:issue 一致），避免按钮点了才 403。
@@ -161,7 +171,7 @@ export default function LicenseDetailPage() {
     );
   }
 
-  const activationColumns: DataColumn<DetailResponse["activations"][number]>[] = [
+  const activationColumns: DataColumn<ActivationRow>[] = [
     {
       key: "device",
       header: "设备",
@@ -207,7 +217,7 @@ export default function LicenseDetailPage() {
       key: "actions",
       header: "",
       align: "right",
-      cell: (row) => <ActivationActions activation={row} onChanged={refresh} compact />,
+      cell: (row) => <ActivationActions activation={row} onChanged={refreshActivationData} compact />,
       width: "60px",
     },
   ];
@@ -345,7 +355,9 @@ export default function LicenseDetailPage() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="w-full justify-start overflow-x-auto">
           <TabsTrigger value="overview">概览</TabsTrigger>
-          <TabsTrigger value="activations">激活设备 ({license.activeDevices})</TabsTrigger>
+          {hasPermission("activation:read") ? (
+            <TabsTrigger value="activations">激活设备 ({license.activeDevices})</TabsTrigger>
+          ) : null}
           <TabsTrigger value="features">功能权限 ({featureRows.length})</TabsTrigger>
           <TabsTrigger value="renewals">续费记录 ({data?.renewals.length ?? 0})</TabsTrigger>
           <TabsTrigger value="events">验证日志 ({data?.events.length ?? 0})</TabsTrigger>
@@ -429,6 +441,7 @@ export default function LicenseDetailPage() {
           </Section>
         </TabsContent>
 
+        {hasPermission("activation:read") ? (
         <TabsContent value="activations" className="mt-3">
           <Section
             title="激活设备"
@@ -437,13 +450,49 @@ export default function LicenseDetailPage() {
           >
             <DataTable
               columns={activationColumns}
-              rows={data?.activations ?? []}
+              rows={activationResource.data?.items ?? []}
               rowKey={(row) => row.id}
+              loading={activationResource.isLoading || activationResource.isRefreshing}
+              error={activationResource.error}
+              onRetry={activationResource.refresh}
               dense
               empty={<EmptyState title="还没有设备激活" description="客户使用兑换码激活后会出现在这里。" icon={<Laptop className="size-5" />} />}
             />
+            <div className="flex items-center justify-between border-t border-border px-3 py-2 text-xs text-muted-foreground">
+              <span aria-live="polite">
+                {activationResource.data
+                  ? `第 ${activationResource.data.page} / ${activationResource.data.pageCount} 页，共 ${activationResource.data.total} 条`
+                  : activationResource.isLoading ? "正在加载激活历史…" : ""}
+              </span>
+              <div className="flex gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={activationPage <= 1 || activationResource.isLoading || activationResource.isRefreshing}
+                  onClick={() => setActivationPagination({ id, page: Math.max(1, activationPage - 1) })}
+                  aria-label="上一页激活记录"
+                >
+                  <ChevronLeft className="size-3.5" /> 上一页
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    !activationResource.data || activationPage >= activationResource.data.pageCount ||
+                    activationResource.isLoading || activationResource.isRefreshing
+                  }
+                  onClick={() => setActivationPagination({ id, page: activationPage + 1 })}
+                  aria-label="下一页激活记录"
+                >
+                  下一页 <ChevronRight className="size-3.5" />
+                </Button>
+              </div>
+            </div>
           </Section>
         </TabsContent>
+        ) : null}
 
         <TabsContent value="features" className="mt-3">
           <Section

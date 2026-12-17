@@ -34,7 +34,7 @@ import type {
   ValidationIssue,
   ValidationResult,
 } from "../../contract";
-import { describeTarget, inspectDatabase, parseDatabaseUrl, testDatabaseConnection } from "../../database";
+import { describeTarget, inspectDatabase, parseDatabaseUrl, testDatabaseConnection, withClient } from "../../database";
 import { runPrismaMigrate } from "../../migrations";
 import { hashPassword, passwordPolicyIssues } from "../../../../host/password";
 import { ALL_PERMISSION_CODES, PERMISSIONS, ROLE_PRESETS } from "../../../../host/permissions";
@@ -60,8 +60,16 @@ function fingerprint(der: Buffer): string {
   return createHash("sha256").update(der).digest("hex").slice(0, 32);
 }
 
+export function createLicensingSaasPrismaAdapter(databaseUrl: string): PrismaPg {
+  const parsed = parseDatabaseUrl(databaseUrl);
+  return new PrismaPg(
+    { connectionString: parsed.driverUrl },
+    { schema: parsed.searchPath ?? "public" },
+  );
+}
+
 async function withPrisma<T>(databaseUrl: string, fn: (db: PrismaClient) => Promise<T>): Promise<T> {
-  const adapter = new PrismaPg({ connectionString: databaseUrl });
+  const adapter = createLicensingSaasPrismaAdapter(databaseUrl);
   const db = new PrismaClient({ adapter });
   try {
     return await fn(db);
@@ -514,15 +522,12 @@ export class LicensingSaasAdapter implements InstallerAdapter {
    */
   async recordInstall(ctx: AdapterContext, record: InstallRecord): Promise<void> {
     const detail = JSON.stringify(record.detail ?? {});
-    await withPrisma(ctx.databaseUrl, async (db) => {
-      await db.$executeRaw`
-        INSERT INTO installer_records (
+    await withClient(ctx.databaseUrl, async (client) => {
+      await client.query(
+        `INSERT INTO installer_records (
           project_id, project_version, installer_version, adapter,
           manifest_sha256, installed_by, attempt_id, detail
-        ) VALUES (
-          ${record.projectId}, ${record.projectVersion}, ${record.installerVersion}, ${record.adapter},
-          ${record.manifestSha256}, ${record.installedBy ?? null}, ${record.attemptId}, ${detail}::jsonb
-        )
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
         ON CONFLICT (project_id) DO UPDATE SET
           project_version   = EXCLUDED.project_version,
           installer_version = EXCLUDED.installer_version,
@@ -531,8 +536,18 @@ export class LicensingSaasAdapter implements InstallerAdapter {
           installed_by      = EXCLUDED.installed_by,
           attempt_id        = EXCLUDED.attempt_id,
           detail            = EXCLUDED.detail,
-          installed_at      = now()
-      `;
+          installed_at      = now()`,
+        [
+          record.projectId,
+          record.projectVersion,
+          record.installerVersion,
+          record.adapter,
+          record.manifestSha256,
+          record.installedBy ?? null,
+          record.attemptId,
+          detail,
+        ],
+      );
     });
   }
 }

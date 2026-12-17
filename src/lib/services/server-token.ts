@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { config } from "@/lib/config";
 import {
@@ -144,37 +144,82 @@ export async function verifyServerToken(token: string): Promise<ServerTokenVerif
   } catch {
     return { ok: false, reason: "malformed" };
   }
-  if (header.alg !== "EdDSA" || typeof header.kid !== "string") {
+  if (
+    !header || typeof header !== "object" || Array.isArray(header) ||
+    !claims || typeof claims !== "object" || Array.isArray(claims)
+  ) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (header.alg !== "EdDSA" || typeof header.kid !== "string" || header.kid.length === 0 || header.kid.length > 100) {
     return { ok: false, reason: "malformed" };
   }
   if (claims.token_use !== TOKEN_USE) return { ok: false, reason: "malformed" };
 
   const keyRow = await prisma.signing_keys.findUnique({
     where: { kid: header.kid },
-    select: { id: true, public_key: true, status: true },
+    select: {
+      id: true,
+      public_key: true,
+      status: true,
+      organization_id: true,
+      product_id: true,
+      not_before: true,
+      not_after: true,
+    },
   });
   if (!keyRow) return { ok: false, reason: "unknown_key" };
-  // retiring 仍可验签（轮换期旧令牌要能用），revoked 立刻失效。
-  if (keyRow.status === "revoked") return { ok: false, reason: "unknown_key" };
+  // retiring 仍可验签（轮换期旧令牌要能用）；staged/revoked 不能签发过有效令牌。
+  if (keyRow.status !== "active" && keyRow.status !== "retiring") {
+    return { ok: false, reason: "unknown_key" };
+  }
+  const keyNow = Date.now();
+  if (keyRow.not_before.getTime() > keyNow || (keyRow.not_after && keyRow.not_after.getTime() <= keyNow)) {
+    return { ok: false, reason: "unknown_key" };
+  }
 
-  const { createPublicKey, verify: cryptoVerify } = await import("node:crypto");
   let key;
   try {
     key = createPublicKey({ key: Buffer.from(keyRow.public_key), format: "der", type: "spki" });
   } catch {
     return { ok: false, reason: "unknown_key" };
   }
-  const ok = cryptoVerify(
-    null,
-    Buffer.from(`${headerB64}.${payloadB64}`),
-    key,
-    Buffer.from(signatureB64, "base64url"),
-  );
+  if (key.asymmetricKeyType !== "ed25519") return { ok: false, reason: "unknown_key" };
+  let ok = false;
+  try {
+    ok = cryptoVerify(
+      null,
+      Buffer.from(`${headerB64}.${payloadB64}`),
+      key,
+      Buffer.from(signatureB64, "base64url"),
+    );
+  } catch {
+    return { ok: false, reason: "bad_signature" };
+  }
   if (!ok) return { ok: false, reason: "bad_signature" };
 
-  if (claims.aud !== config.assertionAudience) return { ok: false, reason: "wrong_audience" };
   const now = Math.floor(Date.now() / 1000);
-  if (typeof claims.exp !== "number" || claims.exp <= now) return { ok: false, reason: "expired" };
+  if (
+    claims.iss !== ISSUER ||
+    typeof claims.sub !== "string" || claims.sub.length === 0 ||
+    typeof claims.org !== "string" || claims.org.length === 0 ||
+    typeof claims.pid !== "string" || claims.pid.length === 0 ||
+    typeof claims.cid !== "string" || claims.cid.length === 0 ||
+    typeof claims.jti !== "string" || claims.jti.length === 0 ||
+    !Array.isArray(claims.scope) || claims.scope.length > 20 ||
+    claims.scope.some((scope) => typeof scope !== "string" || scope.length === 0 || scope.length > 80) ||
+    typeof claims.iat !== "number" || !Number.isInteger(claims.iat) ||
+    typeof claims.exp !== "number" || !Number.isInteger(claims.exp) ||
+    claims.exp <= claims.iat || claims.exp - claims.iat > MAX_TTL_SECONDS || claims.iat > now + 60
+  ) {
+    return { ok: false, reason: "malformed" };
+  }
+  if (claims.aud !== config.assertionAudience) return { ok: false, reason: "wrong_audience" };
+  if (claims.exp <= now) return { ok: false, reason: "expired" };
+  // A tenant signing key may sign tokens for any product in its organization. Product-bound
+  // keys can only sign for that product; the signed claims cannot choose their own key scope.
+  if (claims.org !== keyRow.organization_id || (keyRow.product_id !== null && claims.pid !== keyRow.product_id)) {
+    return { ok: false, reason: "bad_signature" };
+  }
 
   return {
     ok: true,

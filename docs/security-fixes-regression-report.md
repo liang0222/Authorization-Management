@@ -15,7 +15,7 @@
 
 | 检查 | 真实结果 | 增减构成 |
 | --- | --- | --- |
-| `npx vitest run -c vitest.integration.config.ts` | 4 文件，35/35 passed，exit 0 | 原 24 + 新增 11；无删除、无 skip |
+| `npx vitest run -c vitest.integration.config.mjs` | 4 文件，35/35 passed，exit 0 | 原 24 + 新增 11；无删除、无 skip |
 | production 未开启环境确认：联合策略文件 | 1 文件，2/2 passed，exit 0 | 同一新增参数化测试的另一环境执行，不重复计为新测试 |
 | production 开启双确认：联合策略文件 | 1 文件，2/2 passed，exit 0 | 同上 |
 | `npm run test` | 26 文件，354/354 passed，exit 0 | 原 269 + 新增 85；无删除、无 skip |
@@ -88,7 +88,7 @@ production 双确认：Tests 2 passed (2)，Duration 1.35s，exit 0
 
 **修改文件：** `.github/workflows/ci.yml`、`docs/operations.md`。
 
-**修复：** 显式执行 `npx vitest run -c vitest.integration.config.ts`，保留集成串行文件执行约定，避免共用临时库相互干扰。
+**修复：** 显式执行 `npx vitest run -c vitest.integration.config.mjs`，保留集成串行文件执行约定，避免共用临时库相互干扰。
 
 **复验：** 实际收集 4 文件 35 测试，全部通过，exit 0；不是以 unit 结果代替 integration。
 

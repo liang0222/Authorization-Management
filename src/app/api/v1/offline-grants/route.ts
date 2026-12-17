@@ -1,7 +1,13 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { withPublic, withIdempotency, bearerToken } from "@/lib/http/public-api";
-import { ApiError, apiError, okResponse } from "@/lib/http/api";
+import {
+  ApiError,
+  apiError,
+  okResponse,
+  PUBLIC_REQUEST_BODY_LIMIT_BYTES,
+  readRequestText,
+} from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
 import {
   canonicalJson,
@@ -44,7 +50,7 @@ export const OFFLINE_GRANT_FORMAT = "license-offline-v1";
 const MAX_OFFLINE_SECONDS = 90 * 24 * 3600;
 
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  const rawBody = await readRequestText(req, PUBLIC_REQUEST_BODY_LIMIT_BYTES);
   return withPublic(req, async ({ client, requestId, ip }) => {
     let body: z.infer<typeof schema> = {};
     if (rawBody.trim().length > 0) {

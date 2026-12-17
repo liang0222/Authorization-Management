@@ -20,7 +20,7 @@ describe("MFA 登录失败限流", () => {
     const databaseUrl = process.env.LICENSE_DB_URL ?? "";
     if (!databaseUrl.includes("licensing_stage5")) {
       throw new Error(
-        `拒绝在非阶段5临时库上运行 MFA 限流测试（LICENSE_DB_URL=${databaseUrl || "<未设置>"}）。`,
+        `拒绝在非阶段5临时库上运行 MFA 限流测试（LICENSE_DB_URL=${databaseUrl ? "<已设置但不是阶段库>" : "<未设置>"}）。`,
       );
     }
 

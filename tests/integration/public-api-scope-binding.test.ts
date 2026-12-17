@@ -76,7 +76,7 @@ describe("公开客户端 scope 与 token 绑定", () => {
     const databaseUrl = process.env.LICENSE_DB_URL ?? "";
     if (!databaseUrl.includes("licensing_stage5")) {
       throw new Error(
-        `拒绝在非阶段5临时库上运行 scope/token binding 测试（LICENSE_DB_URL=${databaseUrl || "<未设置>"}）。`,
+        `拒绝在非阶段5临时库上运行 scope/token binding 测试（LICENSE_DB_URL=${databaseUrl ? "<已设置但不是阶段库>" : "<未设置>"}）。`,
       );
     }
 
@@ -298,12 +298,88 @@ describe("公开客户端 scope 与 token 绑定", () => {
       return { status: response.status, body: await response.json() };
     };
 
-    const withoutScope = await callCheck(await createServerCredential([], "server-check-no-scope"));
+    const exchangeToken = async (
+      credential: { id: string; clientId: string; privateKeyPem: string },
+      scope: string,
+    ) => {
+      const assertion = makeServerAssertion({
+        credentialId: credential.id,
+        clientId: credential.clientId,
+        privateKeyPem: credential.privateKeyPem,
+      });
+      const response = await fetch(`${BASE}/api/v1/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ grant_type: "private_key_jwt", client_assertion: assertion, scope }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+
+    const noScopeCredential = await createServerCredential([], "server-check-no-scope");
+    const withoutScope = await callCheck(noScopeCredential);
     expect(withoutScope.status).toBe(403);
     expect(withoutScope.body.code).toBe("FORBIDDEN");
 
-    const withScope = await callCheck(await createServerCredential(["server:check"], "server-check-granted"));
+    const unauthorizedGrant = await exchangeToken(noScopeCredential, "server:check");
+    expect(unauthorizedGrant.status).toBe(400);
+    expect(unauthorizedGrant.body.code).toBe("INVALID_SCOPE");
+
+    const scopedCredential = await createServerCredential(
+      ["server:check", "server:assign"],
+      "server-check-granted",
+    );
+    const withScope = await callCheck(scopedCredential);
     expect(withScope.status).toBe(200);
     expect(withScope.body.data.authorized).toBe(false);
+
+    const tokenWithoutCheckScope = await exchangeToken(scopedCredential, "server:assign");
+    expect(tokenWithoutCheckScope.status, JSON.stringify(tokenWithoutCheckScope.body)).toBe(200);
+    const deniedTokenCheck = await fetch(`${BASE}/api/v1/server/licenses/check`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokenWithoutCheckScope.body.data.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        identity: { provider: "email", subject_token: "scope-binding-no-customer" },
+        required_features: [],
+      }),
+    });
+    expect(deniedTokenCheck.status).toBe(403);
+
+    const tokenGrant = await exchangeToken(scopedCredential, "server:check");
+    expect(tokenGrant.status, JSON.stringify(tokenGrant.body)).toBe(200);
+    const tokenCheck = await fetch(`${BASE}/api/v1/server/licenses/check`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokenGrant.body.data.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        identity: { provider: "email", subject_token: "scope-binding-no-customer" },
+        required_features: [],
+      }),
+    });
+    expect(tokenCheck.status).toBe(200);
+    expect((await tokenCheck.json()).data.authorized).toBe(false);
+
+    const revokedScope = await adminJson(owner, `/api/v1/admin/credentials/${scopedCredential.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ scopes: ["server:assign"] }),
+    });
+    expect(revokedScope.status).toBe(200);
+    const staleTokenCheck = await fetch(`${BASE}/api/v1/server/licenses/check`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokenGrant.body.data.access_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        identity: { provider: "email", subject_token: "scope-binding-no-customer" },
+        required_features: [],
+      }),
+    });
+    expect(staleTokenCheck.status).toBe(403);
+    expect((await staleTokenCheck.json()).code).toBe("FORBIDDEN");
   });
 });

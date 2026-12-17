@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { withPublic, withIdempotency, bearerToken } from "@/lib/http/public-api";
-import { ApiError, okResponse } from "@/lib/http/api";
+import { ApiError, okResponse, PUBLIC_REQUEST_BODY_LIMIT_BYTES, readRequestText } from "@/lib/http/api";
 import { verifyActivationToken } from "@/lib/domain/activation-token";
 import {
   assertActivationTokenBinding,
@@ -23,7 +23,7 @@ const schema = z.object({
  * 重复解绑是幂等的：已释放的激活不会再写事件，只回同一结果。
  */
 export async function POST(req: NextRequest) {
-  const rawBody = await req.text();
+  const rawBody = await readRequestText(req, PUBLIC_REQUEST_BODY_LIMIT_BYTES);
   return withPublic(req, async ({ client, requestId }) => {
     let body: z.infer<typeof schema> = {};
     if (rawBody.trim().length > 0) {

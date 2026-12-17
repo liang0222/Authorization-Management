@@ -81,11 +81,11 @@ export async function register() {
        * `Restart=on-failure` 不会触发，运维只会看到「服务在跑但全 500」（阶段 1 实测）。
        * 生产构建配置不合法时，半活比直接死更危险：健康检查探不到、重启不生效、
        * 还可能被误认为「已经在跑」。所以这里先按原样打印完整 issue 清单，
-       * 再显式 `process.exit(1)`——语义上就是「启动失败」，只是绕开了 Next 的吞异常。
+       * 再显式退出——语义上就是「启动失败」，只是绕开了 Next 的吞异常。
        */
       console.error(message);
-      const { exit } = await import("node:process");
-      exit(1);
+      const { exitProcess } = await import("./instrumentation-node");
+      exitProcess(1);
     }
     console.warn(`${header}\n- ${issues.join("\n- ")}`);
   } else {

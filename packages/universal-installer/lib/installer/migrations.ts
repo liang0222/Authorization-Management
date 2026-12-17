@@ -11,9 +11,10 @@
  * 所有子进程都带超时与输出上限，避免装到一半挂死。
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withClient } from "./database";
+import { preparePgDumpConnection, withClient } from "./database";
 
 export interface CommandResult {
   code: number | null;
@@ -25,6 +26,7 @@ export interface CommandResult {
 export interface RunCommandOptions {
   cwd: string;
   env?: Record<string, string | undefined>;
+  unsetEnv?: string[];
   timeoutMs?: number;
   /** 输出上限，超出截断（保留尾部，报错通常在尾部）。 */
   maxBytes?: number;
@@ -36,15 +38,20 @@ export function runCommand(
   args: string[],
   options: RunCommandOptions,
 ): Promise<CommandResult> {
-  const { cwd, env = {}, timeoutMs = 300_000, maxBytes = 256 * 1024 } = options;
+  const { cwd, env = {}, unsetEnv = [], timeoutMs = 300_000, maxBytes = 256 * 1024 } = options;
 
   return new Promise((resolvePromise) => {
     let child;
     try {
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...env,
+      };
+      for (const name of unsetEnv) delete childEnv[name];
       child = spawn(command, args, {
         cwd,
         windowsHide: true,
-        env: { ...process.env, ...env },
+        env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
@@ -98,6 +105,73 @@ export function runCommand(
   });
 }
 
+function escapePgPassField(value: string): string {
+  if (/[\r\n]/.test(value)) {
+    throw new Error("PostgreSQL 密码文件不支持字段中的换行符");
+  }
+  return value.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
+}
+
+/** Run pg_dump with credentials in a short-lived 0600 PGPASSFILE, never in argv. */
+export async function runPgDump(
+  databaseUrl: string,
+  outputPath: string,
+  projectDir: string,
+  timeoutMs = 600_000,
+  execute: typeof runCommand = runCommand,
+): Promise<CommandResult> {
+  const credentials = preparePgDumpConnection(databaseUrl);
+  const passDir = mkdtempSync(join(tmpdir(), "universal-installer-pgpass-"));
+  const passFile = join(passDir, "pgpass");
+
+  try {
+    chmodSync(passDir, 0o700);
+    const passLine = [credentials.host, credentials.port, credentials.database, credentials.username, credentials.password]
+      .map((value) => escapePgPassField(String(value)))
+      .join(":") + "\n";
+    writeFileSync(passFile, passLine, { mode: 0o600, flag: "wx" });
+    chmodSync(passFile, 0o600);
+
+    return await execute(
+      "pg_dump",
+      [
+        "--format=custom",
+        "--no-owner",
+        "--no-acl",
+        "--schema=" + credentials.schema,
+        "--file=" + outputPath,
+        credentials.connectionString,
+      ],
+      {
+        cwd: projectDir,
+        timeoutMs,
+        env: { PGPASSFILE: passFile },
+        // URI parameters define the exact target and TLS policy. Libpq environment
+        // overrides can otherwise redirect pg_dump or change its trust settings.
+        unsetEnv: [
+          "PGPASSWORD",
+          "PGHOSTADDR",
+          "PGSERVICE",
+          "PGSERVICEFILE",
+          "PGTARGETSESSIONATTRS",
+          "PGLOADBALANCEHOSTS",
+          "PGSSLMODE",
+          "PGSSLNEGOTIATION",
+          "PGGSSENCMODE",
+          "PGCHANNELBINDING",
+          "PGSSLCERT",
+          "PGSSLKEY",
+          "PGSSLROOTCERT",
+          "PGSSLCRL",
+          "PGSSLCRLDIR",
+        ],
+      },
+    );
+  } finally {
+    rmSync(passDir, { recursive: true, force: true });
+  }
+}
+
 export interface AppliedMigration {
   name: string;
   finishedAt: string | null;
@@ -108,7 +182,7 @@ export interface AppliedMigration {
 export async function listAppliedMigrations(databaseUrl: string): Promise<AppliedMigration[]> {
   return withClient(databaseUrl, async (client) => {
     const exists = await client.query<{ count: string }>(
-      "select count(*)::text as count from information_schema.tables where table_schema='public' and table_name='_prisma_migrations'",
+      "select count(*)::text as count from information_schema.tables where table_schema = current_schema() and table_name='_prisma_migrations'",
     );
     if (Number(exists.rows[0]?.count ?? 0) === 0) return [];
     const { rows } = await client.query<{
@@ -158,11 +232,15 @@ export async function backupBeforeMigrate(options: {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `pre-migrate-${new Date().toISOString().replace(/[:.]/g, "")}.dump`);
 
-  const result = await runCommand(
-    "pg_dump",
-    ["--format=custom", "--no-owner", "--no-acl", `--file=${path}`, options.databaseUrl],
-    { cwd: options.projectDir, timeoutMs: 600_000 },
-  );
+  let result: CommandResult;
+  try {
+    result = await runPgDump(options.databaseUrl, path, options.projectDir);
+  } catch (error) {
+    return {
+      status: "failed",
+      reason: (error as Error).message.slice(0, 500) || "准备 pg_dump 凭证失败",
+    };
+  }
 
   if (result.code !== 0) {
     return {

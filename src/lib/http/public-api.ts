@@ -116,32 +116,41 @@ export async function withIdempotency(
   requestBinding?: string | null,
 ): Promise<Response> {
   const key = req.headers.get("idempotency-key");
-  if (!key || key.length < 8) {
-    throw new ApiError(400, "INVALID_REQUEST", "写操作必须提供 Idempotency-Key（≥8 字符）");
+  const keyLength = key ? Array.from(key).length : 0;
+  if (!key || keyLength < 8 || keyLength > 120) {
+    throw new ApiError(400, "INVALID_REQUEST", "写操作必须提供 8–120 字符的 Idempotency-Key");
   }
   const requestHash = requestBinding === undefined
     ? sha256(rawBody)
     : sha256(JSON.stringify([rawBody, requestBinding ?? ""]));
-  const existing = await prisma.idempotency_records.findUnique({
-    where: {
-      product_id_scope_idempotency_key: {
-        product_id: client.productId,
-        scope,
-        idempotency_key: key,
-      },
-    },
-  });
-  if (existing) {
-    const now = new Date();
-    if (existing.expires_at.getTime() <= now.getTime()) {
-      await prisma.idempotency_records.deleteMany({
-        where: { id: existing.id, expires_at: { lte: now } },
-      });
-    } else {
+  const uniqueKey = {
+    product_id: client.productId,
+    scope,
+    idempotency_key: key,
+  };
+
+  // Claim the unique key before entering the handler. The unique constraint
+  // acts as the atomic gate preventing duplicate concurrent writes.
+  let reservation: Awaited<ReturnType<typeof prisma.idempotency_records.create>> | undefined;
+  while (!reservation) {
+    const existing = await prisma.idempotency_records.findUnique({
+      where: { product_id_scope_idempotency_key: uniqueKey },
+    });
+    if (existing) {
+      const now = new Date();
+      if (existing.expires_at.getTime() <= now.getTime()) {
+        await prisma.idempotency_records.deleteMany({
+          where: { id: existing.id, expires_at: { lte: now } },
+        });
+        // A concurrent request may have replaced the expired row. Re-read it
+        // before claiming so the new reservation is not mistaken for empty.
+        continue;
+      }
+
       if (!bytesEqual(existing.request_hash, requestHash)) {
         throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "相同幂等键但请求体不同");
       }
-      if (existing.response_body && existing.response_status) {
+      if (existing.response_body !== null && existing.response_status !== null) {
         const body = openIdempotencyResponse(existing.response_body);
         const requestId =
           body && typeof body === "object" && "request_id" in body && typeof body.request_id === "string"
@@ -156,25 +165,68 @@ export async function withIdempotency(
           },
         });
       }
+
+      throw new ApiError(409, "IDEMPOTENCY_CONFLICT", "相同幂等键的请求仍在处理中，请稍后重试", undefined, {
+        "retry-after": "1",
+      });
+    }
+
+    try {
+      reservation = await prisma.idempotency_records.create({
+        data: {
+          organization_id: client.organizationId,
+          product_id: client.productId,
+          scope,
+          idempotency_key: key,
+          request_hash: toPrismaBytes(requestHash),
+          expires_at: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
+        },
+      });
+    } catch (error) {
+      // Another process may insert between our read and create. Inspect the
+      // winner; if there is no row, preserve the original database error.
+      const raced = await prisma.idempotency_records.findUnique({
+        where: { product_id_scope_idempotency_key: uniqueKey },
+      });
+      if (!raced) throw error;
     }
   }
 
-  const response = await handler();
-  if (response.ok) {
-    const body = await response.clone().json();
-    await prisma.idempotency_records.create({
-      data: {
-        organization_id: client.organizationId,
-        product_id: client.productId,
-        scope,
-        idempotency_key: key,
-        request_hash: toPrismaBytes(requestHash),
-        response_status: response.status,
-        response_body: sealIdempotencyResponse(body) as never,
-        expires_at: new Date(Date.now() + IDEMPOTENCY_TTL_MS),
-      },
-    });
+  const releaseReservation = async () => {
+    try {
+      await prisma.idempotency_records.deleteMany({
+        where: { id: reservation!.id, response_status: null },
+      });
+    } catch (error) {
+      // Preserve the handler's result or original error; an undeleted marker
+      // will fail closed as in-progress until its expiry.
+      console.error("[api] failed to release idempotency reservation", error);
+    }
+  };
+
+  let response: Response;
+  try {
+    response = await handler();
+  } catch (error) {
+    await releaseReservation();
+    throw error;
   }
+
+  if (!response.ok) {
+    await releaseReservation();
+    return response;
+  }
+
+  const body = await response.clone().json();
+  // Keep the reservation if persistence fails: re-running a handler whose
+  // side effect committed is less safe than waiting for the reservation TTL.
+  await prisma.idempotency_records.update({
+    where: { id: reservation.id },
+    data: {
+      response_status: response.status,
+      response_body: sealIdempotencyResponse(body) as never,
+    },
+  });
   return response;
 }
 
